@@ -9,7 +9,11 @@ the Flutter app is planned, not built),
 ### `POST /auth/request-otp` — public
 Sends a fresh random 6-digit code. Rate limited: 5 codes/hour per email
 (+ a per-IP cap), 5 attempts per code. Only **one** code is live at a time
-— requesting a new one replaces the old. There are no fixed test codes.
+— requesting a new one replaces the old. There is no master code.
+One QA player is the exception: when `DEMO_OTP_EMAIL` and a 6-digit
+`DEMO_OTP_CODE` are both set, that address skips the inbox and the
+hourly cap, and the same code keeps working. See
+[LIVE-ACCOUNTS.md](LIVE-ACCOUNTS.md).
 
 ```json
 // request

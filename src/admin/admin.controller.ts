@@ -5,6 +5,8 @@ import { PERMISSION_LIST } from '../common/permissions';
 import { IdempotencyInterceptor } from '../common/idempotency/idempotency.interceptor';
 import { AuthUser, CurrentUser, RequirePerm } from '../common/auth';
 import { AdminService } from './admin.service';
+import { SetSupportTicketStatusDto } from '../support/dto';
+import { SupportTicketsService } from '../support/support.service';
 import { CursorQueryDto, OffsetQueryDto, offsetPage, pageLimit, wrapList } from '../common/pagination';
 import { AnalyticsService } from './analytics.service';
 import {
@@ -42,6 +44,7 @@ export class AdminController {
   constructor(
     private admin: AdminService,
     private analytics: AnalyticsService,
+    private supportTickets: SupportTicketsService,
   ) {}
 
   // ---------------------------------------------------------------- analytics
@@ -734,6 +737,23 @@ export class AdminController {
   @Delete('banners/:id')
   deleteBanner(@CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.admin.deleteBanner(u.id, id);
+  }
+
+  // --------------------------------------------------------- support tickets
+  @ApiTags('admin · support')
+  @Get('support-tickets')
+  async listSupportTickets(@Query('status') status?: string) {
+    return wrapList(await this.supportTickets.list(status));
+  }
+
+  @ApiTags('admin · support')
+  @Patch('support-tickets/:id')
+  setSupportTicketStatus(
+    @CurrentUser() u: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: SetSupportTicketStatusDto,
+  ) {
+    return this.supportTickets.setStatus(u.id, id, dto.status);
   }
 
   // -------------------------------------------------------------- suggestions

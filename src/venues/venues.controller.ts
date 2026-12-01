@@ -10,6 +10,7 @@ import { QueryVenuesDto, ReportVenueDto } from './dto';
 export class VenuesController {
   constructor(private venues: VenuesService) {}
 
+  /** Public directory. `type` defaults to `all`. Page with `page` and `limit`. */
   @Public()
   @Get()
   list(@Query() query: QueryVenuesDto) {

@@ -546,6 +546,7 @@ export class CourtsService {
       rating: true,
       ratingCount: true,
       images: true,
+      videos: true,
       photos: true,
     } as const;
     const findArgs: Prisma.CourtFindManyArgs = {
@@ -617,6 +618,7 @@ export class CourtsService {
         rating: v.rating,
         ratingCount: v.ratingCount,
         images: v.images,
+        videos: v.videos,
         photos: v.photos,
         amenities: v.amenities,
         maxAdvanceDays: v.maxAdvanceDays,

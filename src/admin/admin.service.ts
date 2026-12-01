@@ -4261,15 +4261,23 @@ export class AdminService {
     if (booking.userId) {
       const venue = await this.prisma.venue.findUnique({
         where: { id: booking.venueId },
-        select: { name: true },
+        select: { name: true, ownerId: true },
       });
-      await this.notifications
-        .pushToUser(booking.userId, {
-          title: 'Booking cancelled',
-          body: `Your booking at ${venue?.name ?? 'the arena'} on ${booking.date.toISOString().slice(0, 10)} was cancelled by Areana admin. Any promo used has been refunded.`,
-          data: { type: 'booking_cancelled', venueId: booking.venueId },
-        })
-        .catch(() => {});
+      if (venue) {
+        await this.notifications
+          .notifyBookingParties({
+            type: 'booking_cancelled',
+            actor: 'system',
+            playerId: booking.userId,
+            ownerId: venue.ownerId,
+            venueName: venue.name,
+            when: `${booking.date.toISOString().slice(0, 10)} ${String(Math.floor(booking.startMinutes / 60)).padStart(2, '0')}:${String(booking.startMinutes % 60).padStart(2, '0')}`,
+            bookingId: id,
+            venueId: booking.venueId,
+            reason: 'Cancelled by Areana admin. Any promo used has been refunded.',
+          })
+          .catch(() => {});
+      }
     }
     return this.getBooking(id);
   }
@@ -4301,12 +4309,22 @@ export class AdminService {
     if (booking.userId) {
       const venue = await this.prisma.venue.findUnique({
         where: { id: booking.venueId },
-        select: { name: true },
+        select: { name: true, ownerId: true },
       });
-      const when = `${booking.date.toISOString().slice(0, 10)} ${String(Math.floor(booking.startMinutes / 60)).padStart(2, '0')}:${String(booking.startMinutes % 60).padStart(2, '0')}`;
-      await this.notifications
-        .notifyPlayerDecision(booking.userId, true, venue?.name ?? 'the arena', when)
-        .catch(() => {});
+      if (venue) {
+        const when = `${booking.date.toISOString().slice(0, 10)} ${String(Math.floor(booking.startMinutes / 60)).padStart(2, '0')}:${String(booking.startMinutes % 60).padStart(2, '0')}`;
+        await this.notifications
+          .notifyBookingParties({
+            type: 'booking_confirmed',
+            playerId: booking.userId,
+            ownerId: venue.ownerId,
+            venueName: venue.name,
+            when,
+            bookingId: id,
+            venueId: booking.venueId,
+          })
+          .catch(() => {});
+      }
     }
     return this.getBooking(id);
   }

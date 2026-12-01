@@ -239,7 +239,10 @@ export class UpdateMyRoleDto {
 
 // ------------------------------------------------------------ own promos
 export class CreateMyPromoDto {
-  @ApiProperty() @IsString() venueId: string;
+  @ApiPropertyOptional({ description: 'Omit to make the code valid at every arena this owner runs' })
+  @IsOptional()
+  @IsString()
+  venueId?: string;
   @ApiProperty({ example: 'EID20' }) @IsString() code: string;
   @ApiProperty({ enum: ['percent', 'flat'] }) @IsIn(['percent', 'flat']) kind: string;
   @ApiProperty() @IsNumber() @Min(0) value: number;

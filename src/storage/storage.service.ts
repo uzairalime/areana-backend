@@ -5,6 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'crypto';
 import { promises as fs } from 'fs';
 import { join, resolve, sep } from 'path';
+import { inspectVideoFile } from './video-file';
 
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -103,6 +104,15 @@ export class StorageService {
     return { url, blurhash: processed.blurhash, width: processed.width, height: processed.height };
   }
 
+  async saveSupportImage(
+    file: Express.Multer.File,
+  ): Promise<{ url: string; blurhash: string; width: number; height: number }> {
+    const processed = await this.processImage(file);
+    const key = `support/${randomBytes(8).toString('hex')}.${processed.ext}`;
+    const url = await this.storeProcessed(key, processed);
+    return { url, blurhash: processed.blurhash, width: processed.width, height: processed.height };
+  }
+
   async saveBannerImage(
     file: Express.Multer.File,
   ): Promise<{ url: string; blurhash: string; width: number; height: number }> {
@@ -110,6 +120,17 @@ export class StorageService {
     const key = `banners/${randomBytes(8).toString('hex')}.${processed.ext}`;
     const url = await this.storeProcessed(key, processed);
     return { url, blurhash: processed.blurhash, width: processed.width, height: processed.height };
+  }
+
+  /**
+   * Store a venue clip as uploaded. No transcode: re-encoding a video
+   * on this box exhausts memory, and the bytes were already checked.
+   */
+  async saveVenueVideo(venueId: string, file: Express.Multer.File): Promise<string> {
+    const inspected = inspectVideoFile(file ?? {});
+    if (!inspected.ok) throw new BadRequestException(inspected.message);
+    const key = `venues/${venueId}/${randomBytes(8).toString('hex')}.${inspected.ext}`;
+    return this.storeProcessed(key, { buffer: file.buffer, contentType: inspected.contentType });
   }
 
   async saveAvatarImage(

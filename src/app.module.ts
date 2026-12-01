@@ -31,6 +31,9 @@ import { HealthModule } from './health/health.module';
 import { IdempotencyModule } from './common/idempotency/idempotency.module';
 import { SportsModule } from './sports/sports.module';
 import { AmenitiesModule } from './amenities/amenities.module';
+import { PlacesModule } from './places/places.module';
+import { ConversationsModule } from './conversations/conversations.module';
+import { SupportModule } from './support/support.module';
 
 @Module({
   imports: [
@@ -69,6 +72,9 @@ import { AmenitiesModule } from './amenities/amenities.module';
     IdempotencyModule,
     SportsModule,
     AmenitiesModule,
+    PlacesModule,
+    ConversationsModule,
+    SupportModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },

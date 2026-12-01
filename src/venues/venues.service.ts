@@ -1,10 +1,18 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, UserStatus, VenueStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma';
-import { offsetPageFromDb } from '../common/pagination';
+import { offsetPageFromDb, pageLimit } from '../common/pagination';
 import { haversineKm, roundKm } from '../common/distance';
 import { QueryVenuesDto } from './dto';
 import { PlansService } from '../plans/plans.service';
+import {
+  VENUE_LIST_SORTS,
+  listingBox,
+  listingSports,
+  splitCsv,
+  withinBudget,
+  withinRadius,
+} from './venue-list-query';
 
 @Injectable()
 export class VenuesService {
@@ -175,14 +183,33 @@ export class VenuesService {
 
   // Public listing — only approved venues are visible to players.
   async list(query: QueryVenuesDto) {
-    const { q, city, sport, surface, sort, lat, lng, page = 1, limit = 20 } = query;
+    const { q, city, sport, surface, sort, lat, lng, minPrice, maxPrice, radiusKm } = query;
+    const box = listingBox({
+      minLat: query.minLat,
+      maxLat: query.maxLat,
+      minLng: query.minLng,
+      maxLng: query.maxLng,
+    });
+    if (box === 'partial') {
+      throw new BadRequestException('minLat, maxLat, minLng and maxLng must be sent together');
+    }
+    if (box === 'inverted') {
+      throw new BadRequestException('Bounding box is inverted');
+    }
+    const page = query.page && query.page >= 1 ? Math.floor(query.page) : 1;
+    const limit = pageLimit(query.limit, 20);
+    const sportNames = listingSports(sport, query.sports, query.type);
+    const amenityNames = splitCsv(query.amenities);
     // An unknown sort must not silently become rating (Round 4
-    // trivial): the DTO documents the five values, and this guard
+    // trivial): the DTO documents the values, and this guard
     // holds even for callers that bypass DTO validation.
-    if (sort !== undefined && !['rating', 'price_asc', 'price_desc', 'name', 'distance'].includes(sort)) {
+    if (sort !== undefined && !(VENUE_LIST_SORTS as readonly string[]).includes(sort)) {
       throw new BadRequestException(
-        `Unknown sort: ${sort} — expected rating, price_asc, price_desc, name, or distance`,
+        `Unknown sort: ${sort} — expected ${VENUE_LIST_SORTS.join(', ')}`,
       );
+    }
+    if (minPrice != null && maxPrice != null && minPrice > maxPrice) {
+      throw new BadRequestException('minPrice cannot be greater than maxPrice');
     }
     // Distance sort needs a reference point, and a lone lat or lng is
     // a client bug — fail fast instead of sorting by a half point.
@@ -191,6 +218,9 @@ export class VenuesService {
     }
     if (sort === 'distance' && (lat === undefined || lng === undefined)) {
       throw new BadRequestException('Distance sort needs lat and lng');
+    }
+    if (radiusKm != null && (lat === undefined || lng === undefined)) {
+      throw new BadRequestException('radiusKm needs lat and lng');
     }
     // A suspended owner's venues are paused: hidden from players and
     // unbookable until the owner is reactivated (no state to unwind —
@@ -203,12 +233,23 @@ export class VenuesService {
       owner: { status: UserStatus.active },
     };
     if (city) where.city = { equals: city, mode: 'insensitive' };
+    if (box) {
+      where.lat = { gte: box.minLat, lte: box.maxLat };
+      where.lng = { gte: box.minLng, lte: box.maxLng };
+    }
     // An arena is only listed while it has at least one BOOKABLE court
     // (active + approved) — an arena whose courts are all off or awaiting
     // approval is a dead end for players, so it leaves discovery until a
     // court comes back. Sport/surface filters narrow that same court set.
     const courtSome: Prisma.CourtWhereInput = { isActive: true, status: 'approved' };
-    if (sport) courtSome.sport = { equals: sport, mode: 'insensitive' };
+    if (sportNames.length === 1) {
+      courtSome.sport = { equals: sportNames[0], mode: 'insensitive' };
+    } else if (sportNames.length > 1) {
+      courtSome.OR = sportNames.map((name) => ({
+        sport: { equals: name, mode: 'insensitive' },
+      }));
+    }
+    if (amenityNames.length) where.amenities = { hasEvery: amenityNames };
     if (surface) courtSome.surface = { equals: surface, mode: 'insensitive' };
     where.courts = { some: courtSome };
     if (q) {
@@ -223,9 +264,17 @@ export class VenuesService {
     // matching set; the rest page in the database.
     const priceSort = sort === 'price_asc' || sort === 'price_desc';
     const distanceSort = sort === 'distance';
-    const memorySort = priceSort || distanceSort;
+    const priceWindow = minPrice != null || maxPrice != null;
+    // fromPrice is computed, so a budget filter pages in memory with
+    // the same cap as price sort. Totals below use the filtered length.
+    const radiusFilter = radiusKm != null;
+    const memorySort = priceSort || distanceSort || priceWindow || radiusFilter;
     const orderBy: Prisma.VenueOrderByWithRelationInput =
-      sort === 'name' ? { name: 'asc' } : { rating: 'desc' };
+      sort === 'name'
+        ? { name: 'asc' }
+        : sort === 'newest'
+          ? { createdAt: 'desc' }
+          : { rating: 'desc' };
 
     // featured_placement, enforced at last (N-9): a venue is featured
     // when its own plan carries the feature, or when it rides the
@@ -362,9 +411,16 @@ export class VenuesService {
         distanceKm,
       };
     });
+    const rows = shaped.filter(
+      (row: { fromPrice: number | null; distanceKm: number | null }) =>
+        withinBudget(row.fromPrice, minPrice, maxPrice) &&
+        withinRadius(row.distanceKm, radiusKm),
+    );
+    const memoryPaged = priceSort || distanceSort || priceWindow || radiusFilter;
+    const rankedTotal = memoryPaged ? rows.length : total;
     if (priceSort) {
       const dir = sort === 'price_asc' ? 1 : -1;
-      shaped.sort((a: any, b: any) => {
+      rows.sort((a: any, b: any) => {
         // Featured first, then the price direction.
         const fa = isFeatured(a.planId ?? null) ? 0 : 1;
         const fb = isFeatured(b.planId ?? null) ? 0 : 1;
@@ -376,8 +432,8 @@ export class VenuesService {
         );
       });
       return offsetPageFromDb(
-        shaped.slice((page - 1) * limit, page * limit),
-        total,
+        rows.slice((page - 1) * limit, page * limit),
+        rankedTotal,
         page,
         limit,
       );
@@ -386,19 +442,33 @@ export class VenuesService {
       // Nearest first, pure distance order — unlike price sort, featured
       // does NOT float first here: the whole point of this sort is
       // proximity. Venues without coordinates sort last, never first.
-      shaped.sort(
+      rows.sort(
         (a: any, b: any) =>
           (a.distanceKm ?? Number.MAX_SAFE_INTEGER) -
           (b.distanceKm ?? Number.MAX_SAFE_INTEGER),
       );
       return offsetPageFromDb(
-        shaped.slice((page - 1) * limit, page * limit),
-        total,
+        rows.slice((page - 1) * limit, page * limit),
+        rankedTotal,
         page,
         limit,
       );
     }
-    return offsetPageFromDb(shaped, total, page, limit);
+    if (memoryPaged) {
+      // Stable: featured floats first, the query order holds inside each group.
+      rows.sort((a: any, b: any) => {
+        const fa = isFeatured(a.planId ?? null) ? 0 : 1;
+        const fb = isFeatured(b.planId ?? null) ? 0 : 1;
+        return fa - fb;
+      });
+      return offsetPageFromDb(
+        rows.slice((page - 1) * limit, page * limit),
+        rankedTotal,
+        page,
+        limit,
+      );
+    }
+    return offsetPageFromDb(rows, total, page, limit);
   }
 
   /** Distinct court surfaces across approved venues (for the filter dock). */

@@ -14,11 +14,15 @@ export function parseDateOnly(s: string): Date {
   // to the exact Y/M/D requested, so callers get a 400 instead of a booking for a
   // day nobody asked for or a 500 deep in Prisma.
   const [y, m, d] = s.split('-').map(Number);
-  const date = new Date(`${s}T00:00:00`);
+  // UTC midnight, not local midnight. Prisma stores @db.Date from the
+  // UTC calendar day. Local midnight in Karachi is still the previous
+  // day in UTC, so a booking for today was saved as yesterday and the
+  // pending-expiry job cancelled it within minutes.
+  const date = new Date(Date.UTC(y, m - 1, d));
   if (
-    date.getFullYear() !== y ||
-    date.getMonth() + 1 !== m ||
-    date.getDate() !== d
+    date.getUTCFullYear() !== y ||
+    date.getUTCMonth() + 1 !== m ||
+    date.getUTCDate() !== d
   ) {
     throw new BadRequestException(`invalid calendar date: ${s}`);
   }
@@ -44,7 +48,8 @@ export function addMonths(d: Date, months: number): Date {
 
 export function startOfToday(): Date {
   const n = new Date();
-  return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  // Same UTC-midnight form as parseDateOnly, using the Karachi calendar day.
+  return new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()));
 }
 
 export function minutesSinceMidnight(d = new Date()): number {

@@ -11,6 +11,12 @@ export function isProdLikeEnv(nodeEnv: string | undefined): boolean {
   );
 }
 
+const GOOGLE_ANDROID_CLIENT_ID =
+  '777093148678-7e8rtcsr5p29ne8vbsbp2h57opmq79p2.apps.googleusercontent.com';
+const GOOGLE_IOS_CLIENT_ID =
+  '777093148678-morcmf0fm6lbhotqq1mo4n5op1nvdo46.apps.googleusercontent.com';
+const DEFAULT_GOOGLE_CLIENT_IDS = `${GOOGLE_ANDROID_CLIENT_ID},${GOOGLE_IOS_CLIENT_ID}`;
+
 export const validationSchema = Joi.object({
   PORT: Joi.number().default(3000),
   TZ: Joi.string().default('Asia/Karachi'),
@@ -37,6 +43,12 @@ export const validationSchema = Joi.object({
   S3_ACCESS_KEY: Joi.string().allow('').optional(),
   S3_SECRET_KEY: Joi.string().allow('').optional(),
   S3_PUBLIC_URL: Joi.string().allow('').optional(),
+  GOOGLE_PLACES_API_KEY: Joi.string().allow('').optional(),
+  GOOGLE_CLIENT_IDS: Joi.string().allow('').optional(),
+  APPLE_CLIENT_IDS: Joi.string().allow('').optional(),
+  // QA player only. Both must be set or the static code stays off.
+  DEMO_OTP_EMAIL: Joi.string().email().allow('').optional(),
+  DEMO_OTP_CODE: Joi.string().pattern(/^\d{6}$/).allow('').optional(),
 });
 
 export default () => ({
@@ -100,4 +112,21 @@ export default () => ({
       publicUrl: process.env.S3_PUBLIC_URL,
     },
   },
+  googlePlacesKey: process.env.GOOGLE_PLACES_API_KEY ?? '',
+  googleClientIds: csvIds(
+    process.env.GOOGLE_CLIENT_IDS,
+    DEFAULT_GOOGLE_CLIENT_IDS,
+  ),
+  appleClientIds: csvIds(
+    process.env.APPLE_CLIENT_IDS,
+    'com.zorixsolutions.arana,com.zorixsolutions.arana.dev',
+  ),
 });
+
+function csvIds(value: string | undefined, fallback = ''): string[] {
+  const source = value?.trim() ? value : fallback;
+  return source
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+}

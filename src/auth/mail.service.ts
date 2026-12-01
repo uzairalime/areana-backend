@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import { otpEmailContent } from './otp-email';
 
 /**
  * Round 5, D5-S34: a slow-but-alive SMTP server can accept DATA and
@@ -57,13 +58,14 @@ export class MailService {
     });
   }
 
-  async sendMail(to: string, subject: string, text: string): Promise<void> {
+  async sendMail(to: string, subject: string, text: string, html?: string): Promise<void> {
     try {
       await this.transporter.sendMail({
         from: this.config.get('smtp.from'),
         to,
         subject,
         text,
+        html,
       });
     } catch (e) {
       // A timeout here does not prove the mail was NOT sent — a
@@ -81,10 +83,7 @@ export class MailService {
     if (!this.config.get('isProd')) {
       this.logger.log(`[dev] OTP for ${email}: ${code}`);
     }
-    await this.sendMail(
-      email,
-      'Your Areana login code',
-      `Your Areana login code is ${code}. It expires in 10 minutes.`,
-    );
+    const message = otpEmailContent(code);
+    await this.sendMail(email, message.subject, message.text, message.html);
   }
 }

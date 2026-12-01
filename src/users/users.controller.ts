@@ -49,7 +49,7 @@ export class UsersController {
       3,
       1,
     );
-    return { ...me, noShowStrikeLimit };
+    return { ...me, provider: me.authProvider, noShowStrikeLimit };
   }
 
   @Patch('me')

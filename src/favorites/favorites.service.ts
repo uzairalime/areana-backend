@@ -14,6 +14,7 @@ const venueSummary = {
   sports: true,
   amenities: true,
   images: true,
+  videos: true,
   rating: true,
   ratingCount: true,
   status: true,

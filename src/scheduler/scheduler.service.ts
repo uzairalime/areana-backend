@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { BookingStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma';
-import { minutesSinceMidnight, startOfToday } from '../common/date.util';
+import { minutesSinceMidnight, slotStartAt, startOfToday } from '../common/date.util';
 import { parseSettingFloat } from '../common/settings.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ReferralsService } from '../promos/referrals.service';
@@ -134,22 +134,17 @@ export class SchedulerService implements OnModuleInit {
       select: {
         id: true,
         userId: true,
+        venueId: true,
         courtId: true,
         date: true,
         startMinutes: true,
         endMinutes: true,
         createdAt: true,
-        venue: { select: { name: true } },
+        venue: { select: { name: true, ownerId: true } },
       },
     });
     const stale = candidates.filter((b) => {
-      const slotStart = new Date(b.date);
-      slotStart.setHours(
-        Math.floor(b.startMinutes / 60),
-        b.startMinutes % 60,
-        0,
-        0,
-      );
+      const slotStart = slotStartAt(b);
       const expiryAt = Math.min(
         slotStart.getTime(),
         Math.max(
@@ -174,7 +169,19 @@ export class SchedulerService implements OnModuleInit {
       await this.bookings.releasePromo(b.id);
       await this.bookings.notifyWaitlist(b);
       if (b.userId) {
-        await this.notifications.notifyPlayerDecision(b.userId, false, b.venue.name, '', 'The arena did not respond in time');
+        await this.notifications
+          .notifyBookingParties({
+            type: 'booking_cancelled',
+            actor: 'system',
+            playerId: b.userId,
+            ownerId: b.venue.ownerId,
+            venueName: b.venue.name,
+            when: `${b.date.toISOString().slice(0, 10)} ${String(Math.floor(b.startMinutes / 60)).padStart(2, '0')}:${String(b.startMinutes % 60).padStart(2, '0')}`,
+            bookingId: b.id,
+            venueId: b.venueId,
+            reason: 'The arena did not respond in time',
+          })
+          .catch(() => {});
       }
       // Round 5, R5-17: pending-expiry also reaches share participants.
       await this.bookings.notifyShareParticipants(

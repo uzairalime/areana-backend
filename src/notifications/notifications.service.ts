@@ -3,12 +3,21 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../common/prisma';
 import { cursorPage, keysetWhere, pageLimit } from '../common/pagination';
 import { MailService } from '../auth/mail.service';
+import {
+  bookingNoticeCopy,
+  type BookingNoticeActor,
+  type BookingNoticeType,
+} from './booking-notice';
+import {
+  bookingConfirmedEmailContent,
+  type BookingConfirmedEmailInput,
+} from './booking-confirmed-email';
+import {
+  buildMulticastPayload,
+  stringifyFcmData,
+  type PushMessage,
+} from './fcm-message';
 
-interface PushMessage {
-  title: string;
-  body: string;
-  data?: Record<string, string>;
-}
 
 /**
  * Fan-out for all user-facing notifications.
@@ -72,25 +81,77 @@ export class NotificationsService {
   }
 
   // --- primitives ---
-  async pushToUser(userId: string, msg: PushMessage): Promise<void> {
+  async pushToUser(
+    userId: string,
+    msg: PushMessage,
+    opts: { inbox?: boolean } = {},
+  ): Promise<void> {
     // The inbox copy is written FIRST and unconditionally — a player
     // with no registered device (web-only) still gets their history.
-    try {
-      await this.prisma.notification.create({
-        data: {
-          userId,
-          type: msg.data?.type ?? 'general',
-          title: msg.title,
-          body: msg.body,
-          data: msg.data ?? undefined,
-        },
-      });
-    } catch (e) {
-      this.logger.warn(`Inbox write failed for ${userId}: ${(e as Error).message}`);
+    if (opts.inbox !== false) {
+      try {
+        const data = stringifyFcmData(msg.data);
+        await this.prisma.notification.create({
+          data: {
+            userId,
+            type: data.type || 'general',
+            title: msg.title,
+            body: msg.body,
+            data: Object.keys(data).length > 0 ? data : undefined,
+          },
+        });
+      } catch (e) {
+        this.logger.warn(`Inbox write failed for ${userId}: ${(e as Error).message}`);
+      }
     }
     const tokens = await this.prisma.deviceToken.findMany({ where: { userId } });
     if (tokens.length === 0) return;
     await this.pushToTokens(tokens.map((t) => t.token), msg);
+  }
+
+  /**
+   * Player + venue owner both get inbox + FCM for booking lifecycle
+   * events. Walk-ins have no player id; a player who owns the venue
+   * is notified once.
+   */
+  async notifyBookingParties(input: {
+    type: BookingNoticeType;
+    playerId?: string | null;
+    ownerId: string;
+    venueName: string;
+    when: string;
+    bookingId: string;
+    venueId: string;
+    actor?: BookingNoticeActor;
+    reason?: string;
+  }): Promise<void> {
+    const copies = bookingNoticeCopy(input);
+    const data = {
+      type: input.type,
+      bookingId: input.bookingId,
+      venueId: input.venueId,
+      link: '/bookings',
+    };
+    const jobs: Promise<void>[] = [];
+    if (input.playerId) {
+      jobs.push(
+        this.pushToUser(input.playerId, {
+          title: copies.player.title,
+          body: copies.player.body,
+          data,
+        }),
+      );
+    }
+    if (input.ownerId && input.ownerId !== input.playerId) {
+      jobs.push(
+        this.pushToUser(input.ownerId, {
+          title: copies.owner.title,
+          body: copies.owner.body,
+          data,
+        }),
+      );
+    }
+    await Promise.all(jobs.map((job) => job.catch(() => undefined)));
   }
 
   // --- inbox -------------------------------------------------------------
@@ -175,11 +236,9 @@ export class NotificationsService {
     for (let i = 0; i < tokens.length; i += BATCH) {
       const batch = tokens.slice(i, i + BATCH);
       try {
-        const res = await this.fcm.sendEachForMulticast({
-          tokens: batch,
-          notification: { title: msg.title, body: msg.body },
-          data: msg.data ?? {},
-        });
+        const res = await this.fcm.sendEachForMulticast(
+          buildMulticastPayload(batch, msg),
+        );
         // Drop dead tokens.
         const dead: string[] = [];
         res.responses.forEach((r: any, j: number) => {
@@ -220,10 +279,11 @@ export class NotificationsService {
     subject: string,
     text: string,
     context: string,
+    html?: string,
   ): Promise<void> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await this.mail.sendMail(to, subject, text);
+        await this.mail.sendMail(to, subject, text, html);
         return;
       } catch (e) {
         this.logger.error(
@@ -244,17 +304,43 @@ export class NotificationsService {
     );
   }
 
-  /** Auto-accept venues: the booking is already confirmed, so the owner
-   * email must not read like an approval request (Round 4: confirmed
-   * bookings used to notify nobody, because the create path only
-   * emailed for pending requests). */
+  /** Available slots confirm immediately, so the owner email is a
+   * notice — not an approval request. */
   async notifyOwnerConfirmedBooking(ownerEmail: string, venueName: string, summary: string) {
     await this.sendOwnerMail(
       ownerEmail,
       `New booking confirmed — ${venueName}`,
-      `A booking at your arena was confirmed automatically (auto-accept):\n\n${summary}\n\nOpen your Areana panel to view it.`,
+      `A player booked a slot at your arena:\n\n${summary}\n\nOpen your Areana panel to view it.`,
       `confirmed-booking ${venueName}`,
     );
+  }
+
+  /** Player confirmation receipt. Fire-and-forget; never throws. */
+  async notifyPlayerBookingConfirmed(
+    input: BookingConfirmedEmailInput & { userId: string },
+  ): Promise<void> {
+    try {
+      const user = await this.prisma.user.findUnique({
+        where: { id: input.userId },
+        select: { email: true, name: true },
+      });
+      if (!user?.email || user.email.endsWith('@areana.invalid')) return;
+      const content = bookingConfirmedEmailContent({
+        ...input,
+        playerName: user.name,
+      });
+      await this.sendOwnerMail(
+        user.email,
+        content.subject,
+        content.text,
+        `player-booking-confirmed ${input.venueName}`,
+        content.html,
+      );
+    } catch (e) {
+      this.logger.warn(
+        `Player booking email failed for ${input.userId}: ${(e as Error).message}`,
+      );
+    }
   }
 
   /** Player-cancelled bookings: the owner is told, mirroring the
@@ -274,14 +360,18 @@ export class NotificationsService {
     const body = accepted
       ? `Your slot at ${venueName} (${when}) is confirmed. See you there!`
       : `Your request at ${venueName} (${when}) was not approved.${reason ? ` Reason: ${reason}` : ''}`;
-    await this.pushToUser(userId, { title, body, data: { type: 'booking_decision' } });
+    await this.pushToUser(userId, {
+      title,
+      body,
+      data: { type: 'booking_decision', link: '/bookings' },
+    });
   }
 
   async notifyBookingReminder(userId: string, venueName: string, when: string) {
     await this.pushToUser(userId, {
       title: 'Upcoming game',
       body: `Reminder: your slot at ${venueName} starts at ${when}.`,
-      data: { type: 'booking_reminder' },
+      data: { type: 'booking_reminder', link: '/bookings' },
     });
   }
 
@@ -291,7 +381,7 @@ export class NotificationsService {
       body: accepted
         ? `Your booking at ${venueName} has been moved as requested.`
         : `Your reschedule request at ${venueName} was declined. Your original slot still stands.`,
-      data: { type: 'reschedule_decision' },
+      data: { type: 'reschedule_decision', link: '/bookings' },
     });
   }
 

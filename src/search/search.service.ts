@@ -53,6 +53,7 @@ export class SearchService {
         city: true,
         rating: true,
         images: true,
+        videos: true,
         photos: true,
         maxAdvanceDays: true,
         billingStartAt: true,

@@ -12,6 +12,7 @@ import { PrismaService } from '../common/prisma';
 import { encodeCursor, keysetWhere, offsetPage, offsetPageFromDb, pageLimit } from '../common/pagination';
 import { BookingsService } from '../bookings/bookings.service';
 import { StorageService } from '../storage/storage.service';
+import { MAX_VENUE_VIDEOS } from '../storage/video-file';
 import { ReviewsService } from '../reviews/reviews.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { isSameDay, minutesSinceMidnight, parseDateOnly, startOfToday } from '../common/date.util';
@@ -240,7 +241,8 @@ export class OwnerService {
     // limit−1 used to both pass the count and land over cap.
     const limit = await this.plans.venueLimitForOwner(user.id);
     const venue = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
+      // $queryRaw cannot read pg_advisory_xact_lock: it returns void.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}))`;
       if (limit !== null) {
         const count = await tx.venue.count({ where: { ownerId: user.id } });
         if (count >= limit) {
@@ -651,6 +653,45 @@ export class OwnerService {
     // Removing a photo can drop an approved venue below 4 photos or
     // remove the only tagged photo for a sport.
     await this.dropVenueIfUnready(venueId);
+    return this.prisma.venue.findUniqueOrThrow({ where: { id: venueId } });
+  }
+
+  async addVenueVideo(user: AuthUser, venueId: string, file: Express.Multer.File) {
+    await this.assertVenueOwner(user, venueId);
+    if (!file) throw new BadRequestException('Choose a video file');
+    const url = await this.storage.saveVenueVideo(venueId, file);
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Venue" WHERE id = ${venueId} FOR UPDATE`;
+        const fresh = await tx.venue.findUniqueOrThrow({ where: { id: venueId } });
+        if (fresh.videos.length >= MAX_VENUE_VIDEOS) {
+          throw new BadRequestException(`A venue can have at most ${MAX_VENUE_VIDEOS} videos`);
+        }
+        return tx.venue.update({
+          where: { id: venueId },
+          data: { videos: [...fresh.videos, url] },
+        });
+      });
+    } catch (e) {
+      await this.storage.deleteImage(url);
+      throw e;
+    }
+  }
+
+  async removeVenueVideo(user: AuthUser, venueId: string, url: string) {
+    await this.assertVenueOwner(user, venueId);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Venue" WHERE id = ${venueId} FOR UPDATE`;
+      const fresh = await tx.venue.findUniqueOrThrow({ where: { id: venueId } });
+      if (!fresh.videos.includes(url)) {
+        throw new NotFoundException('Video not found at this arena');
+      }
+      await tx.venue.update({
+        where: { id: venueId },
+        data: { videos: fresh.videos.filter((item) => item !== url) },
+      });
+    });
+    await this.storage.deleteImage(url);
     return this.prisma.venue.findUniqueOrThrow({ where: { id: venueId } });
   }
 
@@ -2124,6 +2165,15 @@ export class OwnerService {
       if (promo.venueId && promo.venueId !== req.booking.venueId) {
         throw new BadRequestException('This promo code is not valid for this venue');
       }
+      if (!promo.venueId && promo.createdById) {
+        const home = await this.prisma.venue.findUnique({
+          where: { id: req.booking.venueId },
+          select: { ownerId: true },
+        });
+        if (!home || home.ownerId !== promo.createdById) {
+          throw new BadRequestException('This promo code is not valid for this venue');
+        }
+      }
       const now = new Date();
       if (promo.validFrom > now || promo.validTo < now) {
         throw new BadRequestException('Promo code is expired');
@@ -2844,12 +2894,17 @@ export class OwnerService {
     });
     return this.prisma.promoCode.findMany({
       where: {
-        venue: {
-          OR: [
-            { ownerId: user.id },
-            ...(links.length > 0 ? [{ id: { in: links.map((l) => l.venueId) } }] : []),
-          ],
-        },
+        OR: [
+          {
+            venue: {
+              OR: [
+                { ownerId: user.id },
+                ...(links.length > 0 ? [{ id: { in: links.map((l) => l.venueId) } }] : []),
+              ],
+            },
+          },
+          { venueId: null, createdById: user.id },
+        ],
       },
       include: { venue: { select: { id: true, name: true } } },
       orderBy: { createdAt: 'desc' },
@@ -2857,14 +2912,23 @@ export class OwnerService {
   }
 
   async createMyPromo(user: AuthUser, dto: CreateMyPromoDto) {
-    const venue = await this.assertVenue(user, dto.venueId);
-    // Promo creation requires venue OWNERSHIP (Round 4, O-S14): the
-    // old assertVenue let a venues.manage staffer create promos they
-    // could never update, delete, or even list (those paths are
-    // owner-only via assertMyPromo / the owner-scoped list), leaving
-    // staff-created promos unmanageable by their creator.
-    if (venue.ownerId !== user.id) {
-      throw new ForbiddenException('Only the venue owner can create promos');
+    // Omit venueId for a code that works at every arena this owner runs.
+    // It is stored with venueId null and createdById set, which is not a
+    // platform promo (those have no createdById). A single venue still
+    // requires ownership so a staffer cannot mint a code they cannot manage.
+    const requestedVenueId = dto.venueId?.trim() || '';
+    let venueId: string | null = null;
+    if (requestedVenueId) {
+      const venue = await this.assertVenue(user, requestedVenueId);
+      if (venue.ownerId !== user.id) {
+        throw new ForbiddenException('Only the venue owner can create promos');
+      }
+      venueId = venue.id;
+    } else {
+      const owned = await this.prisma.venue.count({ where: { ownerId: user.id } });
+      if (owned === 0) {
+        throw new ForbiddenException('Only the venue owner can create promos');
+      }
     }
     const code = dto.code.toUpperCase().trim();
     if (!code) throw new BadRequestException('Promo code is required');
@@ -2909,7 +2973,7 @@ export class OwnerService {
     }
     return this.prisma.promoCode.create({
       data: {
-        venueId: dto.venueId,
+        venueId,
         createdById: user.id,
         code,
         kind: dto.kind,
@@ -2926,7 +2990,10 @@ export class OwnerService {
 
   private async assertMyPromo(user: AuthUser, promoId: string) {
     const promo = await this.prisma.promoCode.findFirst({
-      where: { id: promoId, venue: { ownerId: user.id } },
+      where: {
+        id: promoId,
+        OR: [{ venue: { ownerId: user.id } }, { venueId: null, createdById: user.id }],
+      },
     });
     if (!promo) throw new NotFoundException('Promo not found');
     return promo;

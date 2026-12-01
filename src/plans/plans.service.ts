@@ -110,7 +110,7 @@ export class PlansService {
   }) {
     this.assertFeatures(dto.features ?? []);
     const plan = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(${PLAN_WRITE_LOCK})`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PLAN_WRITE_LOCK})`;
       // The first plan must be the default: with no default, venues
       // approve with billing running but no plan and no gates. An
       // explicit isDefault=false is overridden only when no default
@@ -160,7 +160,7 @@ export class PlansService {
     if (dto.features) this.assertFeatures(dto.features);
     let frozenVenues = 0;
     const plan = await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(${PLAN_WRITE_LOCK})`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PLAN_WRITE_LOCK})`;
       // The platform must never be left with zero default plans: venues
       // without their own plan would silently stop being billed or paused.
       // The guard runs inside the locked transaction — two concurrent
@@ -266,7 +266,7 @@ export class PlansService {
     // Guards + delete under the plan-write lock: two concurrent
     // deletes used to both pass the "sole plan" read.
     return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(${PLAN_WRITE_LOCK})`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PLAN_WRITE_LOCK})`;
       const plan = await tx.plan.findUnique({
         where: { id },
         include: { _count: { select: { venues: true, payments: true, frozenVenues: true } } },

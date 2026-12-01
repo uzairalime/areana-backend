@@ -33,9 +33,21 @@ export class PromosService {
     // as distinct) plus collision rules between platform and venue
     // codes; that migration is not worth it while codes are
     // admin/owner-typed, not player-chosen.
-    // Owner-managed promos are valid only at their own venue.
+    // A venue-scoped code works only at that arena. A code with no venue
+    // and a createdById is an owner's "all arenas" code: it works at
+    // arenas they own, and nowhere else. A code with neither (platform
+    // or personal) stays valid everywhere.
     if (promo.venueId && venueId && promo.venueId !== venueId) {
       throw new BadRequestException('This promo code is not valid for this venue');
+    }
+    if (!promo.venueId && promo.createdById && venueId) {
+      const venue = await this.prisma.venue.findUnique({
+        where: { id: venueId },
+        select: { ownerId: true },
+      });
+      if (!venue || venue.ownerId !== promo.createdById) {
+        throw new BadRequestException('This promo code is not valid for this venue');
+      }
     }
 
     const now = new Date();

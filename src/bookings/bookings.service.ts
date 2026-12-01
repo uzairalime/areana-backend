@@ -29,6 +29,8 @@ export interface CreateBookingInput extends CreateBookingDto {
   skipWindowCheck?: boolean;
   /** Recurring-series occurrences skip only the max-advance window. */
   skipMaxAdvance?: boolean;
+  /** Recurring fan-out sends one inbox+FCM summary instead of N copies. */
+  skipNotify?: boolean;
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -246,14 +248,25 @@ export class BookingsService {
           totalPrice: Math.max(0, gross - discount),
           discountAmount: discount,
           promoCodeId: promo?.id,
-          status: court.venue.autoAccept ? BookingStatus.confirmed : BookingStatus.pending,
+          // Available slots confirm immediately — no owner approval.
+          status: BookingStatus.confirmed,
           shareCode,
           checkInCode,
           recurrenceId: input.recurrenceId,
         },
         include: {
           court: { select: { name: true, sport: true } },
-          venue: { select: { name: true, address: true, owner: { select: { email: true } } } },
+          venue: {
+            select: {
+              name: true,
+              address: true,
+              city: true,
+              lat: true,
+              lng: true,
+              ownerId: true,
+              owner: { select: { email: true } },
+            },
+          },
         },
       });
       if (promo && input.userId) {
@@ -302,6 +315,49 @@ export class BookingsService {
         void this.notifications.notifyOwnerNewBooking(ownerEmail, booking.venue.name, summary);
       } else if (booking.status === BookingStatus.confirmed) {
         void this.notifications.notifyOwnerConfirmedBooking(ownerEmail, booking.venue.name, summary);
+      }
+    }
+    if (input.userId && !input.skipNotify) {
+      const venue = booking.venue as {
+        ownerId: string;
+        name: string;
+        address?: string;
+        city?: string | null;
+        lat?: number | null;
+        lng?: number | null;
+      };
+      void this.notifications
+        .notifyBookingParties({
+          type:
+            booking.status === BookingStatus.pending
+              ? 'booking_created'
+              : 'booking_confirmed',
+          playerId: input.userId,
+          ownerId: venue.ownerId,
+          venueName: venue.name,
+          when: this.fmtWhen(booking),
+          bookingId: booking.id,
+          venueId: booking.venueId,
+        })
+        .catch(() => {});
+      if (booking.status === BookingStatus.confirmed) {
+        void this.notifications
+          .notifyPlayerBookingConfirmed({
+            userId: input.userId,
+            venueName: venue.name,
+            address: venue.address ?? '',
+            city: venue.city,
+            lat: venue.lat,
+            lng: venue.lng,
+            date: booking.date,
+            startMinutes: booking.startMinutes,
+            endMinutes: booking.endMinutes,
+            courtName: booking.court.name,
+            sport: booking.court.sport,
+            code: booking.checkInCode,
+            amount: Number(booking.totalPrice),
+          })
+          .catch(() => {});
       }
     }
     // Round 5, R5-19: the create response carries createdAt (already
@@ -475,6 +531,7 @@ export class BookingsService {
           userId,
           recurrenceId,
           skipMaxAdvance: true,
+          skipNotify: true,
         });
         created.push(b);
       } catch (e: any) {
@@ -493,6 +550,22 @@ export class BookingsService {
           'No bookings could be created for this series — every date was unavailable (see skipped)',
       };
     }
+    const first = created[0];
+    const ownerId = (first.venue as { ownerId?: string } | undefined)?.ownerId;
+    if (ownerId) {
+      const pending = first.status === BookingStatus.pending;
+      void this.notifications
+        .notifyBookingParties({
+          type: pending ? 'booking_created' : 'booking_confirmed',
+          playerId: userId,
+          ownerId,
+          venueName: first.venue.name,
+          when: `${created.length} slot${created.length === 1 ? '' : 's'} from ${this.fmtWhen(first)}`,
+          bookingId: first.id,
+          venueId: first.venueId,
+        })
+        .catch(() => {});
+    }
     return { recurrenceId, created, skipped };
   }
 
@@ -508,7 +581,14 @@ export class BookingsService {
         status: { in: [BookingStatus.pending, BookingStatus.confirmed] },
         date: { gte: yesterday },
       },
-      select: { id: true, date: true, startMinutes: true, status: true },
+      select: {
+        id: true,
+        date: true,
+        startMinutes: true,
+        status: true,
+        venueId: true,
+        venue: { select: { name: true, ownerId: true } },
+      },
     });
     // The started-check applies to today's occurrence too: a series
     // cancel must not kill a slot that is already in play — it stays
@@ -543,11 +623,17 @@ export class BookingsService {
     // other cancellation, so a cancelled series never silently stands
     // on their calendar.
     if (cancelled > 0) {
+      const sample = affected[0];
       await this.notifications
-        .pushToUser(userId, {
-          title: 'Recurring series cancelled',
-          body: `${cancelled} booking${cancelled === 1 ? '' : 's'} in your recurring series were cancelled. Any promos used have been refunded.`,
-          data: { type: 'booking_cancelled' },
+        .notifyBookingParties({
+          type: 'booking_cancelled',
+          actor: 'player',
+          playerId: userId,
+          ownerId: sample.venue.ownerId,
+          venueName: sample.venue.name,
+          when: `${cancelled} slot${cancelled === 1 ? '' : 's'} in the recurring series`,
+          bookingId: sample.id,
+          venueId: sample.venueId,
         })
         .catch(() => {});
     }
@@ -607,7 +693,7 @@ export class BookingsService {
           court: { select: { name: true, sport: true } },
         // images/photos power the venue photo on the player's booking
         // cards — without them the cards rendered placeholders forever.
-        venue: { select: { name: true, address: true, city: true, lat: true, lng: true, images: true, photos: true } },
+        venue: { select: { name: true, address: true, city: true, lat: true, lng: true, images: true, videos: true, photos: true } },
         gamePost: {
           select: {
             id: true,
@@ -648,7 +734,7 @@ export class BookingsService {
       where: { id: bookingId, userId },
       include: {
         court: { select: { name: true, sport: true } },
-        venue: { select: { name: true, address: true, city: true, lat: true, lng: true, images: true, photos: true } },
+        venue: { select: { name: true, address: true, city: true, lat: true, lng: true, images: true, videos: true, photos: true } },
         gamePost: {
           select: {
             id: true,
@@ -837,11 +923,16 @@ export class BookingsService {
       if (venue.owner?.email) {
         void this.notifications.notifyOwnerCancelledBooking(venue.owner.email, venue.name, summary);
       }
-      await this.notifications
-        .pushToUser(venue.ownerId, {
-          title: 'Booking cancelled',
-          body: `A player cancelled their booking at ${venue.name} (${summary}).`,
-          data: { type: 'booking_cancelled', venueId: booking.venueId },
+      void this.notifications
+        .notifyBookingParties({
+          type: 'booking_cancelled',
+          actor: 'player',
+          playerId: userId,
+          ownerId: venue.ownerId,
+          venueName: venue.name,
+          when: summary,
+          bookingId,
+          venueId: booking.venueId,
         })
         .catch(() => {});
     }
@@ -878,7 +969,7 @@ export class BookingsService {
       where: { shareCode },
       include: {
         court: { select: { name: true, sport: true } },
-        venue: { select: { name: true, address: true, city: true, images: true, photos: true } },
+        venue: { select: { name: true, address: true, city: true, images: true, videos: true, photos: true } },
         participants: { select: { name: true, joinedAt: true } },
         // Round 5, R5-26: capacity source (see below).
         gamePost: { select: { playersNeeded: true } },
@@ -1162,7 +1253,7 @@ export class BookingsService {
     // pending requests. The wording matches the existing
     // duplicate-pending error exactly.
     try {
-      return await this.prisma.rescheduleRequest.create({
+      const created = await this.prisma.rescheduleRequest.create({
         data: {
           bookingId,
           requestedDate: date,
@@ -1170,6 +1261,24 @@ export class BookingsService {
           requestedEndMinutes: endMinutes,
         },
       });
+      const venue = await this.prisma.venue.findUnique({
+        where: { id: booking.venueId },
+        select: { name: true, ownerId: true },
+      });
+      if (venue) {
+        void this.notifications
+          .notifyBookingParties({
+            type: 'booking_updated',
+            playerId: userId,
+            ownerId: venue.ownerId,
+            venueName: venue.name,
+            when: this.fmtWhen({ date, startMinutes }),
+            bookingId,
+            venueId: booking.venueId,
+          })
+          .catch(() => {});
+      }
+      return created;
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException('A reschedule request is already pending');
@@ -1291,9 +1400,17 @@ export class BookingsService {
       throw new BadRequestException('This booking has already been decided');
     }
     const updated = await this.prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
-    if (booking.userId) {
-      await this.notifications.notifyPlayerDecision(booking.userId, true, booking.venue.name, this.fmtWhen(booking)).catch(() => {});
-    }
+    void this.notifications
+      .notifyBookingParties({
+        type: 'booking_confirmed',
+        playerId: booking.userId,
+        ownerId: booking.venue.ownerId,
+        venueName: booking.venue.name,
+        when: this.fmtWhen(booking),
+        bookingId,
+        venueId: booking.venueId,
+      })
+      .catch(() => {});
     return updated;
   }
 
@@ -1308,9 +1425,18 @@ export class BookingsService {
     }
     const updated = await this.prisma.booking.findUniqueOrThrow({ where: { id: bookingId } });
     await this.releasePromo(bookingId);
-    if (booking.userId) {
-      await this.notifications.notifyPlayerDecision(booking.userId, false, booking.venue.name, this.fmtWhen(booking), reason).catch(() => {});
-    }
+    void this.notifications
+      .notifyBookingParties({
+        type: 'booking_rejected',
+        playerId: booking.userId,
+        ownerId: booking.venue.ownerId,
+        venueName: booking.venue.name,
+        when: this.fmtWhen(booking),
+        bookingId,
+        venueId: booking.venueId,
+        reason,
+      })
+      .catch(() => {});
     // Round 5, R5-17: a rejected booking is a cancelled shared game
     // for its participants.
     await this.notifyShareParticipants(
@@ -1326,7 +1452,7 @@ export class BookingsService {
   async acceptSeries(recurrenceId: string, venueId: string) {
     const pendings = await this.prisma.booking.findMany({
       where: { recurrenceId, venueId, status: BookingStatus.pending },
-      include: { venue: { select: { name: true } } },
+      include: { venue: { select: { name: true, ownerId: true } } },
     });
     const accepted: string[] = [];
     const skipped: { id: string; reason: string }[] = [];
@@ -1366,6 +1492,19 @@ export class BookingsService {
         }
         await this.releasePromo(b.id);
         skipped.push({ id: b.id, reason: skipReason });
+        void this.notifications
+          .notifyBookingParties({
+            type: 'booking_cancelled',
+            actor: 'system',
+            playerId: b.userId,
+            ownerId: b.venue.ownerId,
+            venueName: b.venue.name,
+            when: this.fmtWhen(b),
+            bookingId: b.id,
+            venueId: b.venueId,
+            reason: skipReason,
+          })
+          .catch(() => {});
         continue;
       }
       const claimed = await this.prisma.booking.updateMany({
@@ -1377,9 +1516,17 @@ export class BookingsService {
         continue;
       }
       accepted.push(b.id);
-      if (b.userId) {
-        await this.notifications.notifyPlayerDecision(b.userId, true, b.venue.name, this.fmtWhen(b)).catch(() => {});
-      }
+      void this.notifications
+        .notifyBookingParties({
+          type: 'booking_confirmed',
+          playerId: b.userId,
+          ownerId: b.venue.ownerId,
+          venueName: b.venue.name,
+          when: this.fmtWhen(b),
+          bookingId: b.id,
+          venueId: b.venueId,
+        })
+        .catch(() => {});
     }
     return { accepted, skipped };
   }
@@ -1681,6 +1828,7 @@ export class BookingsService {
       where: { id: venueId },
       select: {
         name: true,
+        ownerId: true,
         status: true,
         moderationStatus: true,
         billingPaused: true,
@@ -1790,7 +1938,14 @@ export class BookingsService {
       // reported success. Log the failure and continue — the booking
       // itself is already cancelled; only its wake is partial.
       try {
-        await this.finalizeCascadeNotices(b, venue?.name, venueId, reason, (claimed as { squad: string[] }).squad);
+        await this.finalizeCascadeNotices(
+          b,
+          venue?.name,
+          venueId,
+          venue?.ownerId,
+          reason,
+          (claimed as { squad: string[] }).squad,
+        );
       } catch (err) {
         this.logger.error(
           `Cascade finalize failed for booking ${b.id}: ${(err as Error).message}`,
@@ -1871,7 +2026,14 @@ export class BookingsService {
       cancelled += done.length;
       for (const { booking: b, squad } of done) {
         try {
-          await this.finalizeCascadeNotices(b, venue?.name, venueId, reason, squad);
+          await this.finalizeCascadeNotices(
+            b,
+            venue?.name,
+            venueId,
+            venue?.ownerId,
+            reason,
+            squad,
+          );
         } catch (err) {
           this.logger.error(
             `Cascade finalize failed for booking ${b.id}: ${(err as Error).message}`,
@@ -1993,6 +2155,7 @@ export class BookingsService {
     },
     venueName: string | undefined,
     venueId: string,
+    ownerId: string | undefined,
     reason: string,
     squadUserIds: string[],
   ) {
@@ -2006,12 +2169,26 @@ export class BookingsService {
         .catch(() => {});
     }
     await this.notifyWaitlist(b);
-    if (b.userId) {
+    if (b.userId && ownerId) {
+      await this.notifications
+        .notifyBookingParties({
+          type: 'booking_cancelled',
+          actor: 'system',
+          playerId: b.userId,
+          ownerId,
+          venueName: venueName ?? 'the arena',
+          when: this.fmtWhen(b),
+          bookingId: b.id,
+          venueId,
+          reason,
+        })
+        .catch(() => {});
+    } else if (b.userId) {
       await this.notifications
         .pushToUser(b.userId, {
           title: 'Booking cancelled',
           body: `Your booking at ${venueName ?? 'the arena'} on ${b.date.toISOString().slice(0, 10)} was cancelled: ${reason}.`,
-          data: { type: 'booking_cancelled', venueId },
+          data: { type: 'booking_cancelled', venueId, link: '/bookings' },
         })
         .catch(() => {});
     }
@@ -2219,16 +2396,22 @@ export class BookingsService {
     // A cancelled game the player never hears about is a player who
     // shows up anyway — the venue cancel pushes like the venue
     // suspension cascade does.
-    if (booking.userId) {
-      const venue = await this.prisma.venue.findUnique({
-        where: { id: booking.venueId },
-        select: { name: true },
-      });
-      await this.notifications
-        .pushToUser(booking.userId, {
-          title: 'Booking cancelled',
-          body: `Your booking at ${venue?.name ?? 'the arena'} on ${booking.date.toISOString().slice(0, 10)} was cancelled by the arena. Any promo used has been refunded.`,
-          data: { type: 'booking_cancelled', venueId: booking.venueId },
+    const venue = await this.prisma.venue.findUnique({
+      where: { id: booking.venueId },
+      select: { name: true, ownerId: true },
+    });
+    if (venue) {
+      void this.notifications
+        .notifyBookingParties({
+          type: 'booking_cancelled',
+          actor: 'owner',
+          playerId: booking.userId,
+          ownerId: venue.ownerId,
+          venueName: venue.name,
+          when: this.fmtWhen(booking),
+          bookingId,
+          venueId: booking.venueId,
+          reason: 'Any promo used has been refunded.',
         })
         .catch(() => {});
     }
@@ -2293,7 +2476,7 @@ export class BookingsService {
   private async getPending(bookingId: string) {
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
-      include: { venue: { select: { name: true } } },
+      include: { venue: { select: { name: true, ownerId: true } } },
     });
     if (!booking) throw new NotFoundException('Booking not found');
     if (booking.status !== BookingStatus.pending) {

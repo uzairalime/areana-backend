@@ -7,6 +7,8 @@ import { join } from 'path';
 import { AppModule } from './app.module';
 import { PrismaService } from './common/prisma';
 import { PrismaTimeoutFilter } from './common/prisma-timeout.filter';
+import { VenuesService } from './venues/venues.service';
+import { venueMissingHtml, venueShareHtml } from './venues/venue-share-page';
 
 // Round 4, P-S2: every production boot guard used to be keyed on
 // NODE_ENV === 'production' alone — one wrong env value (Compose
@@ -309,12 +311,14 @@ async function bootstrap() {
     .addTag('courts', 'Courts and grounds inside a venue')
     .addTag('availability', 'Schedules, slots and booking windows')
     .addTag('bookings', 'Booking lifecycle: create, approve, reschedule, check-in')
+    .addTag('conversations', 'Player ↔ arena chat after a booking')
     .addTag('game-posts', 'Find-players board and curated games')
     .addTag('favorites', 'Player favorite venues')
     .addTag('reviews', 'Player reviews and owner replies')
     .addTag('referrals', 'Promo codes and referral rewards')
     .addTag('disputes', 'Booking disputes and resolutions')
     .addTag('suggestions', 'Suggest-a-turf lead queue')
+    .addTag('support', 'Player support tickets')
     .addTag('deeplinks', 'Shareable venue and booking links')
     .addTag('owner · dashboard', 'Owner home: KPIs, today\u2019s bookings, revenue snapshot')
     .addTag('owner · venues & courts', 'Manage venues, courts, images and submit for approval')
@@ -334,6 +338,7 @@ async function bootstrap() {
     .addTag('admin · audit logs', 'Audit trail of admin actions')
     .addTag('admin · broadcasts & banners', 'Broadcasts and app banner CMS')
     .addTag('admin · suggestions', 'Suggest-a-turf lead queue')
+    .addTag('admin · support', 'Player support tickets')
     .addTag('admin · game curation', 'Curate and moderate game posts')
     .addTag('admin · moderation', 'Review moderation')
     .addTag('admin · booking support', 'Support interventions on bookings')
@@ -349,6 +354,24 @@ async function bootstrap() {
   }
 
   const port = config.get<number>('port') ?? 3000;
+  // Public share page. The JSON API stays at /api/venues/:id. The app
+  // claims this path; a phone without the app opens this page.
+  const http = app.getHttpAdapter().getInstance();
+  const venues = app.get(VenuesService);
+  http.get('/venues/:id', async (req, res) => {
+    const raw = req.params?.id;
+    const id = Array.isArray(raw) ? raw[0] : String(raw ?? '');
+    if (!id || id.includes('.')) {
+      res.status(404).type('html').send(venueMissingHtml());
+      return;
+    }
+    try {
+      const venue = await venues.getById(id);
+      res.status(200).type('html').send(venueShareHtml(venue));
+    } catch {
+      res.status(404).type('html').send(venueMissingHtml());
+    }
+  });
   await app.listen(port);
   console.log(
     `Areana API listening on :${port}${config.get('docsEnabled') ? ' — docs at /api/docs' : ' — docs disabled'}`,

@@ -47,13 +47,16 @@
     "build": "nest build",
     "db:seed": "ts-node prisma/seed.ts",
     "db:seed:demo": "ts-node prisma/seed-demo.ts",
+    "db:seed:discovery": "ts-node prisma/seed-discovery.ts",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "start": "nest start",
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main",
-    "test:auth": "node --require ts-node/register/transpile-only --test test/auth-otp.test.cjs"
+    "test:auth": "node --require ts-node/register/transpile-only --test test/auth-otp.test.cjs test/auth-social.test.cjs",
+    "test:chat": "node --require ts-node/register/transpile-only --test test/conversations.test.cjs test/booking-notice.test.cjs",
+    "test:places": "node --require ts-node/register/transpile-only --test test/places-query.test.cjs test/places-service.test.cjs"
   },
   "version": "1.0.0"
 }

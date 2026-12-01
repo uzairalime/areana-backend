@@ -1,7 +1,8 @@
 # Bookings
 
-The heart of Areana. Player bookings start as `pending` (holding the slot),
-the arena accepts or rejects, and unanswered requests auto-expire.
+The heart of Areana. Player bookings of an available slot are
+`confirmed` immediately — no arena approval. Unanswered leftover
+`pending` rows still auto-expire.
 
 ## Lifecycle
 
@@ -31,7 +32,7 @@ cancelled   no_show
 {
   "id": "cm4y...", "venueId": "cm3y...", "courtId": "cm3x...",
   "date": "2026-10-08T00:00:00.000Z", "startMinutes": 1080, "endMinutes": 1200,
-  "totalPrice": 4250, "discountAmount": 750, "status": "pending",
+  "totalPrice": 4250, "discountAmount": 750, "status": "confirmed",
   "shareCode": "K7P2M9QZ", "checkInCode": "X8T2QW9M4P", "recurrenceId": null
 }
 ```
@@ -46,7 +47,9 @@ Validation layers, in order:
 5. Promo validated (active, in window, usage limits) → discount applied.
 6. `@@unique(courtId, date, startMinutes)` as the final backstop under races.
 
-On success the arena owner gets an email; the player gets a push on accept/reject.
+On success the booking is `confirmed`. The player gets a confirmation
+email (venue, location, time, booking code) plus inbox/push; the arena
+owner gets a confirmed-booking notice.
 `totalPrice` = `pricePerHour × hours − discount`. Each slot is priced by
 the price window covering its start (else base) and the result is
 snapshotted onto the booking — later rate changes never alter it.

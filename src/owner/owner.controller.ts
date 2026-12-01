@@ -1,18 +1,38 @@
 import {
+  ArgumentsHost,
   Body,
+  Catch,
   Controller,
   Delete,
+  ExceptionFilter,
   Get,
+  HttpStatus,
   Param,
   Patch,
   Post,
   Put,
   Query,
   UploadedFile,
+  UseFilters,
   UseInterceptors,
 } from '@nestjs/common';
+import { MulterError } from 'multer';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import { MAX_VIDEO_BYTES } from '../storage/video-file';
+
+/** Multer rejects an oversized clip before the handler runs. */
+@Catch(MulterError)
+class VideoUploadFilter implements ExceptionFilter {
+  catch(err: MulterError, host: ArgumentsHost) {
+    const res = host.switchToHttp().getResponse();
+    const message =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'Video must be under 30 MB'
+        : 'That video could not be uploaded';
+    res.status(HttpStatus.BAD_REQUEST).json({ statusCode: 400, message });
+  }
+}
 import { AuthUser, CurrentUser, RequireAnyPerm, RequirePerm } from '../common/auth';
 import { OwnerService } from './owner.service';
 import { CursorQueryDto, OffsetQueryDto, wrapList } from '../common/pagination';
@@ -149,6 +169,31 @@ export class OwnerController {
     @Body('urls') urls: string[],
   ) {
     return this.owner.reorderVenueImages(user, id, urls);
+  }
+
+  @RequirePerm('venues.manage')
+  @ApiTags('owner · venues & courts')
+  @Post('venues/:id/videos')
+  @ApiConsumes('multipart/form-data')
+  @UseFilters(VideoUploadFilter)
+  @UseInterceptors(FileInterceptor('video', { limits: { fileSize: MAX_VIDEO_BYTES } }))
+  addVideo(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.owner.addVenueVideo(user, id, file);
+  }
+
+  @RequirePerm('venues.manage')
+  @ApiTags('owner · venues & courts')
+  @Delete('venues/:id/videos')
+  removeVideo(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body('url') url: string,
+  ) {
+    return this.owner.removeVenueVideo(user, id, url);
   }
 
   @RequirePerm('venues.manage')

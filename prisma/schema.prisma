@@ -72,7 +72,13 @@ model User {
   avatarUrl    String?
   phone        String?
   city         String?
-  passwordHash String? // staff only (owner/staff/super_admin). Players are OTP-only.
+  /// Tracks initial onboarding so clearing profile fields cannot re-enable signup rewards.
+  profileCompletedAt DateTime?
+  passwordHash String? // staff only (owner/staff/super_admin). Players are OTP / social.
+  googleId     String?    @unique
+  appleId      String?    @unique
+  /// Last player login method: `otp` | `google` | `apple`.
+  authProvider String?
   roleId       String
   role         Role       @relation(fields: [roleId], references: [id])
   referralCode String?    @unique
@@ -108,6 +114,9 @@ model User {
   refreshSessions RefreshSession[]
   rolesOwned      Role[]           @relation("RoleOwner")
   venuePayments   VenuePayment[]   @relation("PaymentRecordedBy")
+  playerConversations Conversation[] @relation("PlayerConversations")
+  sentChatMessages    ChatMessage[]  @relation("SentChatMessages")
+  supportTickets      SupportTicket[]
 
 }
 
@@ -169,6 +178,9 @@ model Venue {
   sports            String[]
   amenities         String[]
   images            String[]
+  /// Venue clips, in display order. At most 3. Kept off `images` so a
+  /// video is never treated as a photo (sport tags, cover, go-live).
+  videos            String[]            @default([])
   /// Rich photo entries [{ url, blurhash, width, height }] kept in
   /// lockstep with `images` (plain URLs, legacy consumers). Additive —
   /// no destructive column change; new uploads populate both.
@@ -248,6 +260,7 @@ model Venue {
   allowedRoles VenueAllowedRole[]
   badges       VenueBadge[]
   gamePosts    GamePost[]
+  conversations Conversation[]
 
   @@index([status])
   @@index([city, status])
@@ -420,6 +433,7 @@ model Booking {
   reschedules      RescheduleRequest[]
   disputes         Dispute[]
   promoRedemptions PromoRedemption[]
+  conversations    Conversation[]
 
   @@unique([courtId, date, startMinutes]) // the double-booking guard
   @@index([userId, date])
@@ -706,6 +720,24 @@ model VenueSuggestion {
   createdAt     DateTime @default(now())
 }
 
+/// Player support request. Status is changed by an admin.
+model SupportTicket {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// booking | payment | venue | account | other
+  type          String
+  description   String
+  attachmentUrl String?
+  /// open | in_progress | resolved | closed
+  status        String   @default("open")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status])
+}
+
 model AuditLog {
   id        String   @id @default(cuid())
   /// Null = system / automated action (e.g. the nightly billing sweep).
@@ -749,6 +781,40 @@ model Setting {
   key       String   @id
   value     String
   updatedAt DateTime @updatedAt
+}
+
+/// One thread per player + arena. Booking context is the latest linked slot.
+model Conversation {
+  id               String    @id @default(cuid())
+  venueId          String
+  venue            Venue     @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  playerId         String
+  player           User      @relation("PlayerConversations", fields: [playerId], references: [id], onDelete: Cascade)
+  lastBookingId    String?
+  lastBooking      Booking?  @relation(fields: [lastBookingId], references: [id], onDelete: SetNull)
+  lastMessageAt    DateTime?
+  lastPreview      String    @default("")
+  playerLastReadAt DateTime?
+  ownerLastReadAt  DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  messages         ChatMessage[]
+
+  @@unique([venueId, playerId])
+  @@index([playerId, lastMessageAt])
+  @@index([venueId, lastMessageAt])
+}
+
+model ChatMessage {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User         @relation("SentChatMessages", fields: [senderId], references: [id], onDelete: Cascade)
+  body           String
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
 }
 
 /// In-app inbox copy of every personal notification (booking decisions,

@@ -191,6 +191,26 @@ test('database count failures before delivery are not misreported as SMTP failur
   assert.equal(logs.length, 0);
 });
 
+test('the configured demo email skips mail, rate limits, and stored codes', async () => {
+  const previous = { id: 'previous', email: 'demo.player@arenax.buzz', createdAt: new Date() };
+  const { auth, records, mail, events } = setup([previous]);
+  auth.config = {
+    get: (key) => ({
+      DEMO_OTP_EMAIL: 'Demo.Player@arenax.buzz',
+      DEMO_OTP_CODE: '864201',
+    })[key],
+  };
+  mail.sendOtp = async () => {
+    throw new Error('mail must not be called');
+  };
+  const response = await auth.requestOtp({ email: ' demo.player@arenax.buzz ' }, '192.0.2.1');
+  assert.equal(response.message, 'Login code sent to your email');
+  assert.equal(response.ttlSeconds, 600);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].consumedAt, null);
+  assert.deepEqual(events, []);
+});
+
 test('database persistence failures after delivery propagate and roll back previous-code invalidation', async () => {
   const { auth, records, otpCode, sent, logs } = setup([
     { id: 'previous', email: 'player@example.com', createdAt: new Date() },

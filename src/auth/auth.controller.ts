@@ -37,10 +37,12 @@ import { AuthUser, CurrentUser, Public } from '../common/auth';
 import { AuthService } from './auth.service';
 import {
   ChangePasswordDto,
+  CompleteProfileDto,
   LogoutDto,
   OwnerRegisterDto,
   RefreshDto,
   RequestOtpDto,
+  SocialLoginDto,
   StaffLoginDto,
   VerifyOtpDto,
 } from './dto';
@@ -64,6 +66,19 @@ export class AuthController {
   @Post('verify-otp')
   verifyOtp(@Body() dto: VerifyOtpDto) {
     return this.auth.verifyOtp(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Post('social')
+  social(@Body() dto: SocialLoginDto) {
+    return this.auth.socialLogin(dto);
+  }
+
+  @ApiBearerAuth()
+  @Post('complete-profile')
+  completeProfile(@CurrentUser() user: AuthUser, @Body() dto: CompleteProfileDto) {
+    return this.auth.completeProfile(user.id, dto);
   }
 
   @Public()

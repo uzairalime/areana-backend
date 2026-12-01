@@ -18,13 +18,17 @@ import { PrismaService } from '../common/prisma';
 import { MailDeliveryDelayedError, MailService } from './mail.service';
 import { ReferralsService } from '../promos/referrals.service';
 import { parseSettingInt } from '../common/settings.util';
+import { isProfileCompleted } from '../common/user-profile';
 import {
+  CompleteProfileDto,
   OwnerRegisterDto,
   RefreshDto,
   RequestOtpDto,
+  SocialLoginDto,
   StaffLoginDto,
   VerifyOtpDto,
 } from './dto';
+import { SocialTokenVerifier } from './social-token.verifier';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
@@ -63,13 +67,18 @@ function randomCode(prefix: string): string {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
 
+  private readonly socialTokens: SocialTokenVerifier;
+
   constructor(
     private prisma: PrismaService,
     private jwt: JwtService,
     private config: ConfigService,
     private mail: MailService,
     private referrals: ReferralsService,
-  ) {}
+    socialTokens?: SocialTokenVerifier,
+  ) {
+    this.socialTokens = socialTokens ?? new SocialTokenVerifier(config);
+  }
 
   /**
    * Round 5, R5-20: the unlock instant for an OTP hourly cap, derived
@@ -119,9 +128,36 @@ export class AuthService {
     };
   }
 
+  /**
+   * One QA player only. Both DEMO_OTP_EMAIL and a 6-digit DEMO_OTP_CODE
+   * must be set; otherwise every address keeps the normal one-time code.
+   */
+  private isDemoOtpAccount(email: string): boolean {
+    const demoEmail = String(this.config.get('DEMO_OTP_EMAIL') ?? '')
+      .toLowerCase()
+      .trim();
+    const demoCode = String(this.config.get('DEMO_OTP_CODE') ?? '').trim();
+    return demoEmail.length > 0 && /^\d{6}$/.test(demoCode) && email === demoEmail;
+  }
+
+  private acceptsDemoOtp(email: string, code: string): boolean {
+    if (!this.isDemoOtpAccount(email)) return false;
+    return code.trim() === String(this.config.get('DEMO_OTP_CODE') ?? '').trim();
+  }
+
   // --- player: passwordless email OTP ---
   async requestOtp(dto: RequestOtpDto, ip?: string) {
     const email = dto.email.toLowerCase().trim();
+
+    // The QA player never hits SMTP or the hourly cap. The app still
+    // shows the code screen; the fixed code is what verify accepts.
+    if (this.isDemoOtpAccount(email)) {
+      return {
+        message: 'Login code sent to your email',
+        expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+        ttlSeconds: OTP_TTL_MS / 1000,
+      };
+    }
 
     const recent = await this.prisma.otpCode.count({
       where: { email, createdAt: { gte: new Date(Date.now() - 3600_000) } },
@@ -260,7 +296,23 @@ export class AuthService {
 
   async verifyOtp(dto: VerifyOtpDto) {
     const email = dto.email.toLowerCase().trim();
-
+    if (this.acceptsDemoOtp(email, dto.code)) {
+      const demoUser = await this.prisma.user.findUnique({ where: { email } });
+      if (!demoUser || demoUser.status !== UserStatus.active) {
+        throw new UnauthorizedException('Code invalid or expired');
+      }
+      return {
+        success: true,
+        message: 'OTP verified successfully',
+        data: {
+          ...(await this.issueTokens(demoUser)),
+          welcomePromoCode: null,
+          referralStatus: 'none' as const,
+          expiresAt: new Date(Date.now() + OTP_TTL_MS).toISOString(),
+          ttlSeconds: OTP_TTL_MS / 1000,
+        },
+      };
+    }
     const record = await this.prisma.otpCode.findFirst({
       where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'desc' },
@@ -268,101 +320,242 @@ export class AuthService {
     if (!record || record.attempts >= OTP_MAX_ATTEMPTS) {
       throw new UnauthorizedException('Code invalid or expired');
     }
-    const ok = await bcrypt.compare(dto.code, record.codeHash);
-    if (!ok) {
+    if (!(await bcrypt.compare(dto.code, record.codeHash))) {
       await this.prisma.otpCode.update({
         where: { id: record.id },
         data: { attempts: { increment: 1 } },
       });
       throw new UnauthorizedException('Code invalid or expired');
     }
-    // NOTE: the code is NOT consumed yet. A first-time player still has to
-    // complete signup (name/phone) with this same code in a follow-up call —
-    // consuming here would burn the code and make that call fail with 401.
-    // It is consumed below, only once every check has passed.
 
-    const playerRole = await this.prisma.role.findFirstOrThrow({ where: { name: 'player', ownerId: null } });
-
-    let welcomePromoCode: string | null = null;
-    // Round 5, R5-9: one of 'none' | 'applied' | 'self' | 'invalid' |
-    // 'failed' — never a bare null the client must interpret. 'none'
-    // = no code entered; the other four are resolved below.
-    let referralStatus: 'none' | 'applied' | 'self' | 'invalid' | 'failed' = 'none';
     let user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user) {
-      // First verification = signup: profile details required.
-      if (!dto.name || !dto.phone) {
-        throw new BadRequestException('Name and phone are required to create your account');
+    if (user && user.status !== UserStatus.active) {
+      throw new ForbiddenException('This account is not active');
+    }
+    const isNewUser = !user;
+    const name = dto.name?.trim() || null;
+    const phone = dto.phone?.trim() || null;
+    if (isNewUser && phone) this.validateProfilePhone(phone);
+    const playerRole = isNewUser
+      ? await this.prisma.role.findFirstOrThrow({ where: { name: 'player', ownerId: null } })
+      : null;
+
+    // Claim the OTP and create the account atomically. A superseded, expired,
+    // blocked or replayed code must never create an account or issue tokens.
+    try {
+      user = await this.prisma.$transaction(async (tx) => {
+        const consumed = await tx.otpCode.updateMany({
+          where: {
+            id: record.id,
+            consumedAt: null,
+            expiresAt: { gt: new Date() },
+            attempts: { lt: OTP_MAX_ATTEMPTS },
+          },
+          data: { consumedAt: new Date() },
+        });
+        if (consumed.count === 0) {
+          throw new UnauthorizedException('Code invalid or expired');
+        }
+        if (user) return user;
+        return tx.user.create({
+          data: {
+            email,
+            name,
+            phone,
+            city: dto.city?.trim() || null,
+            roleId: playerRole.id,
+            referralCode: randomCode('AREANA'),
+            status: UserStatus.active,
+            profileCompletedAt: name && phone ? new Date() : null,
+          },
+        });
+      });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        throw new ConflictException('Account already created — please sign in');
       }
-      // Double-submit race: two concurrent first verifications both
-      // pass the findUnique above, then the loser's insert hits the
-      // unique-email constraint. That must read as "account already
-      // created — please sign in", never a raw 500 — and the winner's
-      // code is already consumed by then, so the loser cannot retry
-      // this code either way.
+      throw e;
+    }
+
+    const referral = await this.signupReferral(user, dto.referralCode, isNewUser);
+    return {
+      success: true,
+      message: 'OTP verified successfully',
+      data: {
+        ...(await this.issueTokens(user)),
+        ...referral,
+        expiresAt: record.expiresAt.toISOString(),
+        ttlSeconds: OTP_TTL_MS / 1000,
+      },
+    };
+  }
+
+  async socialLogin(dto: SocialLoginDto) {
+    const identity = await this.socialTokens.verify(dto.provider, dto.idToken);
+    const email = identity.email?.toLowerCase().trim() || null;
+    const name = identity.name?.trim() || dto.name?.trim() || null;
+    const idField = identity.provider === 'google' ? 'googleId' : 'appleId';
+
+    let existing = await this.prisma.user.findFirst({
+      where: { [idField]: identity.subject },
+      include: { role: true },
+    });
+    if (!existing && email) {
+      existing = await this.prisma.user.findUnique({
+        where: { email },
+        include: { role: true },
+      });
+    }
+
+    let user: User;
+    let isNewUser = false;
+    if (existing) {
+      if (existing.status !== UserStatus.active) {
+        throw new ForbiddenException('This account is not active');
+      }
+      if (existing.role.name !== 'player') {
+        throw new ForbiddenException('This account signs in from the web panel');
+      }
+      const patch: Prisma.UserUpdateInput = {};
+      if (!existing[idField]) patch[idField] = identity.subject;
+      if (existing.authProvider !== identity.provider) {
+        patch.authProvider = identity.provider;
+      }
+      if (!existing.avatarUrl && identity.picture) {
+        patch.avatarUrl = identity.picture;
+      }
+      if (!existing.name && name) patch.name = name;
+      user =
+        Object.keys(patch).length > 0
+          ? await this.prisma.user.update({
+              where: { id: existing.id },
+              data: patch,
+            })
+          : existing;
+    } else {
+      if (!email) {
+        throw new BadRequestException(
+          identity.provider === 'apple'
+            ? 'Apple did not share an email. Use email login, or share email with Apple and try again.'
+            : 'Google did not share an email for this account.',
+        );
+      }
+      if (identity.provider === 'google' && !identity.emailVerified) {
+        throw new UnauthorizedException('Google email is not verified');
+      }
+      const playerRole = await this.prisma.role.findFirstOrThrow({
+        where: { name: 'player', ownerId: null },
+      });
       try {
         user = await this.prisma.user.create({
           data: {
             email,
-            name: dto.name,
-            phone: dto.phone,
-            city: dto.city,
+            name,
+            avatarUrl: identity.picture,
             roleId: playerRole.id,
             referralCode: randomCode('AREANA'),
             status: UserStatus.active,
+            authProvider: identity.provider,
+            [idField]: identity.subject,
           },
         });
+        isNewUser = true;
       } catch (e) {
         if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
           throw new ConflictException('Account already created — please sign in');
         }
         throw e;
       }
-      if (dto.referralCode?.trim()) {
-        const res = await this.referrals.handleSignupReferral(user.id, dto.referralCode);
-        referralStatus = res.status;
-        welcomePromoCode = res.promo?.code ?? null;
-      }
-    } else if (dto.referralCode?.trim()) {
-      // A returning account cannot apply a referral (referrals are a
-      // signup-time reward), but the code's identity is still
-      // distinguishable: own code -> 'self', unknown code ->
-      // 'invalid', a valid third-party code that cannot be applied
-      // here -> 'failed'. The panel should only send referralCode on
-      // first verification, where 'applied' is reachable.
-      const referrer = await this.prisma.user.findFirst({
-        where: { referralCode: dto.referralCode.toUpperCase().trim() },
-      });
-      referralStatus = !referrer ? 'invalid' : referrer.id === user.id ? 'self' : 'failed';
     }
+
+    const referral = await this.signupReferral(user, dto.referralCode, isNewUser);
+    return {
+      success: true,
+      message: 'Signed in successfully',
+      data: {
+        ...(await this.issueTokens(user)),
+        ...referral,
+      },
+    };
+  }
+
+  async completeProfile(userId: string, dto: CompleteProfileDto) {
+    const name = dto.name?.trim();
+    const phone = dto.phone?.trim();
+    if (!name || !phone) {
+      throw new BadRequestException('Name and phone are required to complete your profile');
+    }
+    this.validateProfilePhone(phone);
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('User not found');
     if (user.status !== UserStatus.active) {
       throw new ForbiddenException('This account is not active');
     }
-    // All checks passed — now consume the code so it cannot be replayed.
-    // Round 5, P5-S51: the consume is CONDITIONAL (id AND consumedAt
-    // IS NULL). The old unconditional update re-set consumedAt on a
-    // row a resend had already invalidated, so a verification in
-    // flight during a resend issued tokens for the superseded code —
-    // and the new code stayed live too. Zero rows claimed means the
-    // code was superseded mid-flight: no tokens, ever.
-    const consumed = await this.prisma.otpCode.updateMany({
-      where: { id: record.id, consumedAt: null },
-      data: { consumedAt: new Date() },
-    });
-    if (consumed.count === 0) {
-      throw new UnauthorizedException('Code invalid or expired');
+    if (isProfileCompleted(user)) {
+      throw new ConflictException('Profile is already completed');
     }
-    // Round 5, R5-27 (verify half): same expiry contract as the send
-    // response — the verified code's stored expiresAt plus the
-    // configured TTL — so the client never derives a duration from
-    // its own clock. referralStatus rides alongside (R5-9).
+
+    // The conditional update gives only one concurrent completion the signup
+    // reward. Existing accounts that clear their phone keep their original marker.
+    const updated = await this.prisma.user.updateMany({
+      where: {
+        id: userId,
+        status: UserStatus.active,
+        name: user.name,
+        phone: user.phone,
+        profileCompletedAt: user.profileCompletedAt,
+      },
+      data: {
+        name,
+        phone,
+        ...(dto.city !== undefined ? { city: dto.city?.trim() || null } : {}),
+        profileCompletedAt: user.profileCompletedAt ?? new Date(),
+      },
+    });
+    if (updated.count === 0) {
+      throw new ConflictException('Profile changed — please reload and try again');
+    }
+    const completed = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const referral = await this.signupReferral(completed, dto.referralCode, !user.profileCompletedAt);
+    const { passwordHash: _passwordHash, ...safe } = completed;
     return {
-      ...(await this.issueTokens(user)),
-      welcomePromoCode,
-      referralStatus,
-      expiresAt: record.expiresAt.toISOString(),
-      ttlSeconds: OTP_TTL_MS / 1000,
+      success: true,
+      message: 'Profile completed successfully',
+      data: {
+        isComplete: isProfileCompleted(completed),
+        isProfileCompleted: isProfileCompleted(completed),
+        user: {
+          ...safe,
+          profileImage: completed.avatarUrl,
+          provider: completed.authProvider,
+        },
+        ...referral,
+      },
     };
+  }
+
+  private validateProfilePhone(phone: string) {
+    if (!/^\+?[0-9\s\-()]+$/.test(phone) || !/\d/.test(phone)) {
+      throw new BadRequestException('Phone number is not valid');
+    }
+  }
+
+  private async signupReferral(user: User, code: string | undefined, eligible: boolean) {
+    let referralStatus: 'none' | 'applied' | 'self' | 'invalid' | 'failed' = 'none';
+    let welcomePromoCode: string | null = null;
+    if (code?.trim()) {
+      if (eligible) {
+        const result = await this.referrals.handleSignupReferral(user.id, code);
+        referralStatus = result.status;
+        welcomePromoCode = result.promo?.code ?? null;
+      } else {
+        const referrer = await this.prisma.user.findFirst({
+          where: { referralCode: code.toUpperCase().trim() },
+        });
+        referralStatus = !referrer ? 'invalid' : referrer.id === user.id ? 'self' : 'failed';
+      }
+    }
+    return { welcomePromoCode, referralStatus };
   }
 
   /**
@@ -608,7 +801,13 @@ export class AuthService {
       3,
       1,
     );
-    return { ...safe, noShowStrikeLimit: limit };
+    return {
+      ...safe,
+      profileImage: user.avatarUrl,
+      provider: user.authProvider,
+      isProfileCompleted: isProfileCompleted(user),
+      noShowStrikeLimit: limit,
+    };
   }
 
   // Round 5, D5-S36: the login response must carry the SAME
@@ -641,18 +840,8 @@ export class AuthService {
         expiresAt: new Date(Date.now() + refreshTtl * 1000),
       },
     });
-    const { accessToken, refreshToken } = await this.signTokens(user, role.name, session.id);
-    return {
-      accessToken,
-      refreshToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: role.name,
-        permissions: await this.filteredPermissions(user, role),
-      },
-    };
+    const tokens = await this.signTokens(user, role.name, session.id);
+    return this.playerSession(user, role, tokens);
   }
 
   /** Sign access + refresh tokens for an already-created session row, then store the refresh hash. */
@@ -702,16 +891,36 @@ export class AuthService {
       });
       return ns;
     });
-    const { accessToken, refreshToken } = await this.signTokens(user, role.name, session.id);
+    const tokens = await this.signTokens(user, role.name, session.id);
+    return this.playerSession(user, role, tokens);
+  }
+
+  /** Player verify/refresh body. `isComplete` is the mobile routing flag. */
+  private async playerSession(
+    user: User,
+    role: Role,
+    tokens: { accessToken: string; refreshToken: string },
+  ) {
+    const isComplete = isProfileCompleted(user);
+    const permissions = await this.filteredPermissions(user, role);
     return {
-      accessToken,
-      refreshToken,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      isComplete,
+      isProfileCompleted: isComplete,
       user: {
         id: user.id,
         email: user.email,
         name: user.name,
+        phone: user.phone,
+        city: user.city,
+        profileImage: user.avatarUrl,
+        avatarUrl: user.avatarUrl,
+        provider: user.authProvider,
+        isComplete,
+        isProfileCompleted: isComplete,
         role: role.name,
-        permissions: await this.filteredPermissions(user, role),
+        permissions,
       },
     };
   }
