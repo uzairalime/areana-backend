@@ -128,9 +128,14 @@ export class StorageService {
    */
   async saveVenueVideo(venueId: string, file: Express.Multer.File): Promise<string> {
     const inspected = inspectVideoFile(file ?? {});
-    if (!inspected.ok) throw new BadRequestException(inspected.message);
+    if ('message' in inspected) {
+      throw new BadRequestException(inspected.message);
+    }
     const key = `venues/${venueId}/${randomBytes(8).toString('hex')}.${inspected.ext}`;
-    return this.storeProcessed(key, { buffer: file.buffer, contentType: inspected.contentType });
+    return this.storeProcessed(key, {
+      buffer: file.buffer,
+      contentType: inspected.contentType,
+    });
   }
 
   async saveAvatarImage(
