@@ -6,6 +6,7 @@ import { PromosService } from '../promos/promos.service';
 import { CourtsService } from '../courts/courts.service';
 import { parseDateOnly } from '../common/date.util';
 import {
+  CancelMineDto,
   CreateBookingDto,
   CreateRecurringDto,
   JoinSharedDto,
@@ -60,8 +61,12 @@ export class BookingsController {
   @ApiBearerAuth()
   @RequirePerm('bookings.read')
   @Patch(':id/cancel')
-  cancelMine(@CurrentUser() user: AuthUser, @Param('id') id: string) {
-    return this.bookings.cancelMine(user.id, id);
+  cancelMine(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto?: CancelMineDto,
+  ) {
+    return this.bookings.cancelMine(user.id, id, dto?.reason);
   }
 
   @ApiBearerAuth()

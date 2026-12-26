@@ -20,6 +20,7 @@ import {
 } from '../common/date.util';
 import { parseSettingFloat, parseSettingInt } from '../common/settings.util';
 import { CreateBookingDto, CreateRecurringDto, JoinSharedDto, MyBookingsQueryDto } from './dto';
+import { normalizeCancelReason } from './cancel-reason';
 
 export interface CreateBookingInput extends CreateBookingDto {
   userId?: string;
@@ -869,7 +870,7 @@ export class BookingsService {
     }
   }
 
-  async cancelMine(userId: string, bookingId: string) {
+  async cancelMine(userId: string, bookingId: string, reason?: string | null) {
     const booking = await this.prisma.booking.findFirst({ where: { id: bookingId, userId } });
     if (!booking) throw new NotFoundException('Booking not found');
     if (!UPCOMING.includes(booking.status)) {
@@ -879,6 +880,7 @@ export class BookingsService {
     if (this.slotStarted(booking)) {
       throw new BadRequestException('Cannot cancel a slot that already started');
     }
+    const cancelReason = normalizeCancelReason(reason);
 
     // Round 5, P5-B1: the old unconditional update cancelled
     // checked-in bookings (a player on the premises, slot freed and
@@ -893,7 +895,7 @@ export class BookingsService {
         status: { in: [BookingStatus.pending, BookingStatus.confirmed] },
         checkedInAt: null,
       },
-      data: { status: BookingStatus.cancelled },
+      data: { status: BookingStatus.cancelled, cancelReason },
     });
     if (claimed.count === 0) {
       const current = await this.prisma.booking.findUnique({ where: { id: bookingId } });
@@ -946,6 +948,7 @@ export class BookingsService {
           when: summary,
           bookingId,
           venueId: booking.venueId,
+          reason: cancelReason ?? undefined,
         })
         .catch(() => {});
     }

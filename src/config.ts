@@ -15,7 +15,16 @@ const GOOGLE_ANDROID_CLIENT_ID =
   '404837736422-q2c7hr5bm655qql40m2kgfq5lkf9bcbh.apps.googleusercontent.com';
 const GOOGLE_IOS_CLIENT_ID =
   '404837736422-nhs8s9781o6e9m8151inncnhuqpgs9is.apps.googleusercontent.com';
-const DEFAULT_GOOGLE_CLIENT_IDS = `${GOOGLE_ANDROID_CLIENT_ID},${GOOGLE_IOS_CLIENT_ID}`;
+const GOOGLE_WEB_CLIENT_ID =
+  '404837736422-fn2ut8ij3qua73c1d7o82uqs0qetl2ek.apps.googleusercontent.com';
+const GOOGLE_STAGING_WEB_CLIENT_ID =
+  '404837736422-poa12gefddh5vs2knbsq1bivt8mej2nt.apps.googleusercontent.com';
+const DEFAULT_GOOGLE_CLIENT_IDS = [
+  GOOGLE_ANDROID_CLIENT_ID,
+  GOOGLE_IOS_CLIENT_ID,
+  GOOGLE_WEB_CLIENT_ID,
+  GOOGLE_STAGING_WEB_CLIENT_ID,
+].join(',');
 const DEFAULT_APPLE_CLIENT_IDS =
   'com.zorixsolutions.arana,com.zorixsolutions.arana.dev,pk.sportivo.web';
 

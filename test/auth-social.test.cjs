@@ -104,7 +104,7 @@ test('accepts Android and iOS Google client audiences', async () => {
   }
 });
 
-test('defaults Google audiences to the Android and iOS client IDs', () => {
+test('defaults Google audiences to the Android, iOS, and web client IDs', () => {
   const loadConfig = require('../src/config').default;
   const prev = process.env.GOOGLE_CLIENT_IDS;
   delete process.env.GOOGLE_CLIENT_IDS;
@@ -112,6 +112,8 @@ test('defaults Google audiences to the Android and iOS client IDs', () => {
     assert.deepEqual(loadConfig().googleClientIds, [
       '404837736422-q2c7hr5bm655qql40m2kgfq5lkf9bcbh.apps.googleusercontent.com',
       '404837736422-nhs8s9781o6e9m8151inncnhuqpgs9is.apps.googleusercontent.com',
+      '404837736422-fn2ut8ij3qua73c1d7o82uqs0qetl2ek.apps.googleusercontent.com',
+      '404837736422-poa12gefddh5vs2knbsq1bivt8mej2nt.apps.googleusercontent.com',
     ]);
   } finally {
     if (prev === undefined) delete process.env.GOOGLE_CLIENT_IDS;
@@ -119,12 +121,12 @@ test('defaults Google audiences to the Android and iOS client IDs', () => {
   }
 });
 
-test('blank GOOGLE_CLIENT_IDS still uses the Android and iOS defaults', () => {
+test('blank GOOGLE_CLIENT_IDS still uses the Android, iOS, and web defaults', () => {
   const loadConfig = require('../src/config').default;
   const prev = process.env.GOOGLE_CLIENT_IDS;
   process.env.GOOGLE_CLIENT_IDS = '   ';
   try {
-    assert.equal(loadConfig().googleClientIds.length, 2);
+    assert.equal(loadConfig().googleClientIds.length, 4);
   } finally {
     if (prev === undefined) delete process.env.GOOGLE_CLIENT_IDS;
     else process.env.GOOGLE_CLIENT_IDS = prev;

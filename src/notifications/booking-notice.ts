@@ -76,7 +76,7 @@ export function bookingNoticeCopy(input: {
         owner: {
           title: 'Booking cancelled',
           body: byPlayer
-            ? `A player cancelled their booking at ${venue} (${when}).`
+            ? `A player cancelled their booking at ${venue} (${when}).${reason ? ` ${reason}` : ''}`
             : byOwner
               ? `You cancelled a booking at ${venue} (${when}).`
               : `A booking at ${venue} (${when}) was cancelled.${reason ? ` ${reason}` : ''}`,
