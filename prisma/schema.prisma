@@ -429,6 +429,9 @@ model Booking {
   // their redemption was refunded to usedCount 0.
   promoCode      PromoCode?    @relation(fields: [promoCodeId], references: [id], onDelete: SetNull)
   status         BookingStatus @default(pending)
+  /// Player-supplied cancel reason. Null when the booking is still
+  /// active, or when an older client cancelled without a reason.
+  cancelReason   String?
   shareCode      String?       @unique // group booking join link
   checkInCode    String        @unique // QR shown in app, scanned by venue
   checkedInAt    DateTime?

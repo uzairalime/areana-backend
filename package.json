@@ -60,7 +60,8 @@
     "test:shop": "node --require ts-node/register/transpile-only --test test/shop-policy.test.cjs",
     "test:blog": "node --require ts-node/register/transpile-only --test test/blog-policy.test.cjs",
     "test:builders": "node --require ts-node/register/transpile-only --test test/builders-policy.test.cjs",
-    "test:readiness": "node --require ts-node/register/transpile-only --test test/venue-readiness.test.cjs"
+    "test:readiness": "node --require ts-node/register/transpile-only --test test/venue-readiness.test.cjs",
+    "test:cancel": "node --require ts-node/register/transpile-only --test test/cancel-reason.test.cjs"
   },
   "version": "1.0.0"
 }

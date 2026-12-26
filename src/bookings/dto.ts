@@ -1,4 +1,4 @@
-import { IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Min, MinLength } from 'class-validator';
+import { IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, MaxLength, Min, MinLength } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { OffsetQueryDto } from '../common/pagination';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -89,6 +89,18 @@ export class JoinSharedDto {
   // empty strings would otherwise collide across joiners (P5-T17).
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   phone?: string;
+}
+
+export class CancelMineDto {
+  @ApiPropertyOptional({
+    example: 'Change of plans',
+    description: 'Why the player is cancelling. Optional for older clients.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  reason?: string;
 }
 
 export class RequestRescheduleDto {
