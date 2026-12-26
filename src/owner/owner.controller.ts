@@ -34,6 +34,7 @@ class VideoUploadFilter implements ExceptionFilter {
   }
 }
 import { AuthUser, CurrentUser, RequireAnyPerm, RequirePerm } from '../common/auth';
+import { ARENA_ROLE_PERMISSIONS } from '../common/permissions';
 import { OwnerService } from './owner.service';
 import { CursorQueryDto, OffsetQueryDto, wrapList } from '../common/pagination';
 import {
@@ -60,6 +61,7 @@ import {
 } from './dto';
 
 @ApiBearerAuth()
+@RequireAnyPerm('*', ...ARENA_ROLE_PERMISSIONS)
 @Controller('owner')
 export class OwnerController {
   constructor(private owner: OwnerService) {}

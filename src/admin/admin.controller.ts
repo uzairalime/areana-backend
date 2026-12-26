@@ -515,6 +515,12 @@ export class AdminController {
     return this.admin.updatePromo(u.id, id, dto);
   }
 
+  @ApiTags('admin · promos')
+  @Delete('promos/:id')
+  deletePromo(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.admin.deletePromo(u.id, id);
+  }
+
   // ------------------------------------------------------------------ plans
   @ApiTags('admin · plans')
   @Get('plans/features')

@@ -56,6 +56,7 @@ export function venueReadiness(
     sports: string[];
   },
   activeCourts: number,
+  pendingCourts = 0,
 ): VenueReadiness {
   const entries = photoEntriesOf(venue);
   const checks: ReadinessCheck[] = [];
@@ -109,7 +110,9 @@ export function venueReadiness(
     detail:
       activeCourts >= 1
         ? `${activeCourts} active court(s)`
-        : 'Add at least one court',
+        : pendingCourts >= 1
+          ? 'Courts are waiting for approval'
+          : 'Add at least one court',
   });
 
   const missing = checks.filter((c) => !c.ok).map((c) => c.detail);

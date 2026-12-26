@@ -391,7 +391,10 @@ export class OwnerService {
     const courts = await this.prisma.court.count({
       where: { venueId, isActive: true, status: 'approved' },
     });
-    if (venueReadiness(venue, courts).ready) return false;
+    const pendingCourts = await this.prisma.court.count({
+      where: { venueId, status: 'pending' },
+    });
+    if (venueReadiness(venue, courts, pendingCourts).ready) return false;
     // The drop itself re-checks approved (Round 4, R-T3): a status
     // change between the read above and this write must not drop a
     // venue that is no longer approved (e.g. just suspended).
@@ -440,7 +443,10 @@ export class OwnerService {
     const courts = await this.prisma.court.count({
       where: { venueId, isActive: true, status: 'approved' },
     });
-    const readiness = venueReadiness(venue, courts);
+    const pendingCourts = await this.prisma.court.count({
+      where: { venueId, status: 'pending' },
+    });
+    const readiness = venueReadiness(venue, courts, pendingCourts);
     if (!readiness.ready) {
       throw new BadRequestException(
         `This venue isn't ready to submit yet: ${readiness.missing.join('; ')}`,
@@ -618,7 +624,10 @@ export class OwnerService {
       const courts = await this.prisma.court.count({
         where: { venueId, isActive: true, status: 'approved' },
       });
-      const readiness = venueReadiness(restored, courts);
+      const pendingCourts = await this.prisma.court.count({
+        where: { venueId, status: 'pending' },
+      });
+      const readiness = venueReadiness(restored, courts, pendingCourts);
       if (!readiness.ready) {
         return this.prisma.venue.update({
           where: { id: venue.id },

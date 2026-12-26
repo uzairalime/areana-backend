@@ -764,6 +764,10 @@ export class AuthService {
         passwordHash: await bcrypt.hash(dto.password, 10),
         roleId: ownerRole.id,
         status: UserStatus.pending,
+        ownerArenaName: dto.arenaName?.trim() || null,
+        ownerCourts: (dto.courts ?? [])
+          .map((court) => ({ name: court.name.trim(), sport: court.sport.trim() }))
+          .filter((court) => court.name && court.sport),
       },
     });
     void this.notifyOwnerApplication(user.name ?? dto.name, user.email, dto.phone).catch((e) => {

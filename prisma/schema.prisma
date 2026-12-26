@@ -87,6 +87,10 @@ model User {
   /// Reason given when a pending signup is rejected (admin reject flow).
   /// Cleared when the account is approved/reactivated.
   rejectionReason String?
+  /// Arena name typed at owner registration, used to pre-fill first setup.
+  ownerArenaName String?
+  /// Courts typed at owner registration: [{ name, sport }].
+  ownerCourts    Json?
   status       UserStatus @default(active)
   deletedAt    DateTime?
   createdAt    DateTime   @default(now())

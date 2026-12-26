@@ -1095,7 +1095,11 @@ export class AdminService {
       rows.push({
         venue: v,
         billing: await this.plans.billingSummary(v),
-        readiness: venueReadiness(v, v.courts.filter((c) => c.isActive).length),
+        readiness: venueReadiness(
+          v,
+          v.courts.filter((c) => c.isActive && c.status === 'approved').length,
+          v.courts.filter((c) => c.status === 'pending').length,
+        ),
         stats: {
           bookings: countByVenue.get(v.id) ?? 0,
           gmv: g.gmv,
@@ -1161,8 +1165,17 @@ export class AdminService {
           owner: { select: { name: true, email: true, phone: true, status: true } },
           // Bookable courts ride along so the approvals card can mirror
           // the venues-list card (court count + sports) without extra
-          // calls. Pending courts are not bookable and must not count.
-          courts: { where: { isActive: true, status: 'approved' }, select: { id: true, sport: true, status: true } },
+          // calls. Pending courts stay off that count, but readiness
+          // still needs them so a waiting court is not reported as missing.
+          courts: {
+            where: {
+              OR: [
+                { isActive: true, status: 'approved' },
+                { status: 'pending' },
+              ],
+            },
+            select: { id: true, sport: true, status: true, isActive: true },
+          },
         },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: 31,
@@ -1170,10 +1183,18 @@ export class AdminService {
     ]);
     const pageRows = venues.slice(0, 30);
     return {
-      items: pageRows.map((v) => ({
-        ...v,
-        readiness: venueReadiness(v, v.courts.length),
-      })),
+      items: pageRows.map((v) => {
+        const approved = v.courts.filter((c) => c.isActive && c.status === 'approved');
+        return {
+          ...v,
+          courts: approved,
+          readiness: venueReadiness(
+            v,
+            approved.length,
+            v.courts.filter((c) => c.status === 'pending').length,
+          ),
+        };
+      }),
       total,
       nextCursor: venues.length > 30 ? this.keysetCursor(pageRows[pageRows.length - 1]) : null,
     };
@@ -1233,7 +1254,10 @@ export class AdminService {
     const courts = await this.prisma.court.count({
       where: { venueId, isActive: true, status: 'approved' },
     });
-    const readiness = venueReadiness(existing, courts);
+    const pendingCourts = await this.prisma.court.count({
+      where: { venueId, status: 'pending' },
+    });
+    const readiness = venueReadiness(existing, courts, pendingCourts);
     if (!readiness.ready) {
       throw new BadRequestException(
         `This venue isn't ready to go live: ${readiness.missing.join('; ')}`,
@@ -1516,7 +1540,11 @@ export class AdminService {
           ? { ...v, owner: { id: v.owner.id, name: v.owner.name, status: v.owner.status } }
           : v,
         billing: strip ? null : await this.plans.billingSummary(v),
-        readiness: venueReadiness(v, v.courts.filter((c) => c.isActive && c.status === 'approved').length),
+        readiness: venueReadiness(
+          v,
+          v.courts.filter((c) => c.isActive && c.status === 'approved').length,
+          v.courts.filter((c) => c.status === 'pending').length,
+        ),
         stats: {
           bookings: b.bookings,
           gmv: strip ? 0 : b.gmv,
@@ -1706,6 +1734,7 @@ export class AdminService {
       readiness: venueReadiness(
         venue,
         venue.courts.filter((c) => c.isActive && c.status === 'approved').length,
+        venue.courts.filter((c) => c.status === 'pending').length,
       ),
       stats: {
         bookingsTotal,
@@ -2011,7 +2040,10 @@ export class AdminService {
     const courts = await this.prisma.court.count({
       where: { venueId, isActive: true, status: 'approved' },
     });
-    if (venueReadiness(venue, courts).ready) {
+    const pendingCourts = await this.prisma.court.count({
+      where: { venueId, status: 'pending' },
+    });
+    if (venueReadiness(venue, courts, pendingCourts).ready) {
       return { venue, dropped: false };
     }
     // The drop itself re-checks approved (Round 4, R-T3): a status
@@ -2118,7 +2150,10 @@ export class AdminService {
     const activeCourts = await this.prisma.court.count({
       where: { venueId, isActive: true, status: 'approved' },
     });
-    return { ...final, readiness: venueReadiness(final, activeCourts), backToPending: dropped };
+    const pendingCourts = await this.prisma.court.count({
+      where: { venueId, status: 'pending' },
+    });
+    return { ...final, readiness: venueReadiness(final, activeCourts, pendingCourts), backToPending: dropped };
   }
 
   async setVenueModeration(
@@ -3402,7 +3437,10 @@ export class AdminService {
     const courts = await this.prisma.court.count({
       where: { venueId, isActive: true, status: 'approved' },
     });
-    const readiness = venueReadiness(existing, courts);
+    const pendingCourts = await this.prisma.court.count({
+      where: { venueId, status: 'pending' },
+    });
+    const readiness = venueReadiness(existing, courts, pendingCourts);
     // Same computed-billing rule as approveVenue: an unswept overdue
     // state must not go live on the strength of a stale flag.
     const billingOverdue = (await this.plans.billingSummary(existing)).status === 'overdue';
@@ -3718,6 +3756,18 @@ export class AdminService {
     const updated = await this.prisma.promoCode.update({ where: { id }, data });
     await this.audit(actorId, 'promo.update', 'promo', id);
     return updated;
+  }
+
+  async deletePromo(actorId: string, id: string) {
+    const promo = await this.prisma.promoCode.findUnique({ where: { id } });
+    if (!promo) throw new NotFoundException('Promo not found');
+    if (promo.usedCount > 0) {
+      throw new ConflictException('This promo has redemptions — deactivate it instead of deleting');
+    }
+    await this.prisma.promoRedemption.deleteMany({ where: { promoCodeId: id } });
+    await this.prisma.promoCode.delete({ where: { id } });
+    await this.audit(actorId, 'promo.delete', 'promo', id, promo.code);
+    return { id, ok: true };
   }
 
   // ---------------------------------------------------------------- badges
@@ -4522,6 +4572,21 @@ export class AdminService {
       }
       await tx.review.deleteMany({ where: { userId: id } });
       await tx.promoRedemption.deleteMany({ where: { userId: id } });
+      await tx.venueSuggestion.updateMany({ where: { suggestedById: id }, data: { suggestedById: null } });
+      const shop = await tx.shop.findUnique({ where: { ownerId: id }, select: { id: true } });
+      if (shop) {
+        const shopOrders = await tx.shopOrder.findMany({ where: { shopId: shop.id }, select: { id: true } });
+        if (shopOrders.length > 0) {
+          await tx.shopOrderItem.deleteMany({ where: { orderId: { in: shopOrders.map((o) => o.id) } } });
+          await tx.shopOrder.deleteMany({ where: { shopId: shop.id } });
+        }
+        await tx.shop.delete({ where: { id: shop.id } });
+      }
+      const buyerOrders = await tx.shopOrder.findMany({ where: { buyerId: id }, select: { id: true } });
+      if (buyerOrders.length > 0) {
+        await tx.shopOrderItem.deleteMany({ where: { orderId: { in: buyerOrders.map((o) => o.id) } } });
+        await tx.shopOrder.deleteMany({ where: { buyerId: id } });
+      }
       await tx.user.delete({ where: { id } });
     });
     if (target.avatarUrl) await this.storage.deleteImage(target.avatarUrl).catch(() => {});

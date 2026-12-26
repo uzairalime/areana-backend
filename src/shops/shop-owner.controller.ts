@@ -120,6 +120,12 @@ export class ShopOwnerController {
     return this.shops.updateProduct(user, id, dto);
   }
 
+  @RequirePerm('catalog.manage')
+  @Delete('products/:id')
+  deleteProduct(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.shops.deleteProduct(user, id);
+  }
+
   @RequirePerm('shop.manage')
   @Get('pay-methods')
   async payMethods(@CurrentUser() user: AuthUser) {

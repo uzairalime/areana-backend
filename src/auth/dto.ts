@@ -1,4 +1,15 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsString, Length, Matches } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  ValidateNested,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class RequestOtpDto {
@@ -99,6 +110,35 @@ export class OwnerRegisterDto {
   @IsOptional()
   @IsString()
   phone?: string;
+
+  @ApiPropertyOptional({ example: 'Johar Town Arena' })
+  @IsOptional()
+  @IsString()
+  @Length(1, 120)
+  arenaName?: string;
+
+  @ApiPropertyOptional({
+    example: [{ name: 'Court 1', sport: 'Padel' }],
+    description: 'Courts typed at registration, stored for first-time setup.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => OwnerRegisterCourtDto)
+  courts?: OwnerRegisterCourtDto[];
+}
+
+export class OwnerRegisterCourtDto {
+  @ApiProperty({ example: 'Court 1' })
+  @IsString()
+  @Length(1, 80)
+  name: string;
+
+  @ApiProperty({ example: 'Padel' })
+  @IsString()
+  @Length(1, 40)
+  sport: string;
 }
 
 export class ShopRegisterDto {

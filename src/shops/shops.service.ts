@@ -607,6 +607,19 @@ export class ShopsService implements OnModuleInit {
     });
   }
 
+  async deleteProduct(user: AuthUser, id: string) {
+    const shop = await this.ownShop(user.id);
+    const row = await this.prisma.product.findFirst({ where: { id, shopId: shop.id } });
+    if (!row) throw new NotFoundException('Product not found');
+    const ordered = await this.prisma.shopOrderItem.count({ where: { productId: id } });
+    if (ordered > 0) {
+      throw new ConflictException('This product has orders — hide it instead of deleting');
+    }
+    await this.prisma.shopCartItem.deleteMany({ where: { productId: id } });
+    await this.prisma.product.delete({ where: { id } });
+    return { id, ok: true };
+  }
+
   async uploadProductImage(user: AuthUser, file: Express.Multer.File) {
     if (!file) throw new BadRequestException('Choose an image');
     const shop = await this.ownShop(user.id);
